@@ -283,7 +283,7 @@ def test_chat_window_render():
             "the separator gap must not inherit the code block background"
         )
 
-        window.input_box.setText("hello")
+        window.input_box.setPlainText("hello")
         window._handle_send()
         assert events[-1] == ("send", "hello"), events[-1]
 
@@ -295,6 +295,61 @@ def test_chat_window_render():
         assert window.grab().save(str(path))
         window.close()
         print(f"OK  chat window render {theme_name} ({path})")
+
+
+def test_chat_composer_resize():
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    from ui_qt.chat_window import ChatWindow
+
+    app = QApplication.instance()
+    window = ChatWindow(get_theme("dark"), "en", reduced_motion=True)
+    events: list[tuple[str, object]] = []
+    window.event.connect(lambda op, payload: events.append((op, payload)))
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    app.processEvents()
+
+    compact_height = window.input_box.height()
+    window.input_box.setPlainText("\n".join(f"line {index}" for index in range(30)))
+    app.processEvents()
+    assert window.input_box.height() > compact_height
+    assert window.input_box.height() <= 140
+    assert window.input_box.verticalScrollBar().maximum() > 0
+    path = Path(tempfile.gettempdir()) / "gd_qt_composer_multiline.png"
+    assert window.grab().save(str(path))
+
+    window.input_box.setPlainText("short")
+    app.processEvents()
+    assert window.input_box.height() == compact_height
+    window.input_box.moveCursor(QTextCursor.End)
+    QTest.keyClick(window.input_box, Qt.Key_Return, Qt.ShiftModifier)
+    assert window.input_box.toPlainText() == "short\n", repr(window.input_box.toPlainText())
+    assert events == [], "Shift+Enter must insert a newline instead of sending"
+    QTest.keyClick(window.input_box, Qt.Key_Return)
+    assert events[-1] == ("send", "short\n"), events
+    window.input_box.clear()
+
+    window.resize(1000, 620)
+    app.processEvents()
+    expanded_width = window.composer.width()
+    window.sidebar.toggle()
+    app.processEvents()
+    assert window.composer.width() > expanded_width, "collapsing the sidebar must widen the composer"
+
+    window.apply_op("append", {"speaker": "You", "text": "Chat", "markdown": False})
+    window.resize(660, 480)
+    app.processEvents()
+    for control in (
+        window.attach_button, window.model_combo, window.skills_button,
+        window.send_button, window.mic_button,
+    ):
+        assert control.geometry().right() <= window.composer.contentsRect().right(), (
+            control.objectName(), control.geometry(), window.composer.contentsRect()
+        )
+    window.close()
+    print(f"OK  multiline composer grows, wraps, and keeps controls in bounds ({path})")
 
 
 def test_v06_settings_payload():
@@ -365,14 +420,16 @@ def test_chat_skills_and_mentions():
         assert cursor.charFormat().foreground().color() == QColor(get_theme("dark")["mention"])
 
     window.input_box.hasFocus = lambda: True
-    window.input_box.setText("Use @hel")
+    window.input_box.setPlainText("Use @hel")
+    window.input_box.moveCursor(QTextCursor.End)
     app.processEvents()
     assert window._skill_completer.popup().isVisible()
     assert window._skill_completer.completionCount() == 1
     window._skill_completer.activated.emit("helper")
-    assert window.input_box.text() == "Use @helper "
+    assert window.input_box.toPlainText() == "Use @helper "
 
-    window.input_box.setText("mail@helper")
+    window.input_box.setPlainText("mail@helper")
+    window.input_box.moveCursor(QTextCursor.End)
     app.processEvents()
     assert not window._skill_completer.popup().isVisible(), "mentions inside words must not trigger"
     window.close()
@@ -870,6 +927,7 @@ def run() -> None:
     test_v06_settings_payload()
     test_chat_home_and_model()
     test_chat_window_render()
+    test_chat_composer_resize()
     test_chat_skills_and_mentions()
     test_chat_rail_and_scroll()
     test_chat_motion_tracking()

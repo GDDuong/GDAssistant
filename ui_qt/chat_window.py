@@ -28,7 +28,6 @@ from PySide6.QtCore import (
     QEvent,
     QEasingCurve,
     QPoint,
-    QRect,
     Qt,
     QStringListModel,
     QVariantAnimation,
@@ -57,10 +56,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSizeGrip,
     QSizePolicy,
@@ -200,20 +199,20 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         border: 1px solid {palette["border"]};
         border-radius: 18px;
     }}
-    QWidget#composer QLineEdit#chatInput {{
+    QWidget#composer QPlainTextEdit#chatInput {{
         background: transparent;
         border: none;
         border-radius: 0px;
-        padding: 9px 4px;
+        padding: 4px;
     }}
-    QWidget#composer QLineEdit#chatInput:focus {{ border: none; }}
+    QWidget#composer QPlainTextEdit#chatInput:focus {{ border: none; }}
     QComboBox#modelCombo {{
         background: transparent;
         color: {palette["muted"]};
         border: none;
         border-radius: 8px;
         padding: 5px 22px 5px 6px;
-        min-width: 112px;
+        min-width: 80px;
         font-size: 9pt;
     }}
     QComboBox#modelCombo:hover {{ background: {_rgba(foreground, 18)}; }}
@@ -268,7 +267,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         padding: 0px 6px;
     }}
     QPushButton#clearChips:hover {{ color: {palette["foreground"]}; }}
-    QLineEdit#chatInput {{
+    QPlainTextEdit#chatInput {{
         background: {_rgba(QColor(palette["input"]), 205)};
         color: {palette["foreground"]};
         border: 1px solid {palette["border"]};
@@ -277,8 +276,8 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         selection-background-color: {palette["accent"]};
         selection-color: white;
     }}
-    QLineEdit#chatInput:focus {{ border: 1px solid {palette["accent"]}; }}
-    QLineEdit#chatInput:disabled {{ color: {palette["muted"]}; }}
+    QPlainTextEdit#chatInput:focus {{ border: 1px solid {palette["accent"]}; }}
+    QPlainTextEdit#chatInput:disabled {{ color: {palette["muted"]}; }}
     QPushButton#skillsButton {{
         background: {_rgba(QColor(palette["button"]), 205)};
         color: {palette["foreground"]};
@@ -825,7 +824,12 @@ class ChatWindow(QWidget):
         home_layout.addSpacing(26)
         self.composer = self._build_composer()
         self.home_layout = home_layout
-        home_layout.addWidget(self.composer, 0, Qt.AlignHCenter)
+        self.home_composer_layout = QHBoxLayout()
+        self.home_composer_layout.setContentsMargins(0, 0, 0, 0)
+        self.home_composer_layout.addStretch(1)
+        self.home_composer_layout.addWidget(self.composer, 1)
+        self.home_composer_layout.addStretch(1)
+        home_layout.addLayout(self.home_composer_layout)
         home_layout.addStretch(1)
 
         self.chat_page = QWidget()
@@ -875,6 +879,7 @@ class ChatWindow(QWidget):
         body.addLayout(right_column, 1)
         root_layout.addLayout(body, 1)
         self._show_home()
+        self._resize_input()
 
     def _build_composer(self) -> QWidget:
         composer = QWidget()
@@ -891,19 +896,28 @@ class ChatWindow(QWidget):
         self._chips_row.hide()
         layout.addWidget(self._chips_row)
 
-        input_row = QHBoxLayout()
-        input_row.setSpacing(6)
         self.attach_button = QPushButton("+")
         self.attach_button.setObjectName("attachButton")
         self.attach_button.setToolTip(get_text("attach_files_title", self._lang))
         self.attach_button.clicked.connect(lambda _checked=False: self._pick_attachments())
-        self.input_box = QLineEdit()
+        self.input_box = QPlainTextEdit()
         self.input_box.setObjectName("chatInput")
         self.input_box.setPlaceholderText(get_text("home_input_placeholder", self._lang))
-        self.input_box.returnPressed.connect(self._handle_send)
+        self.input_box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.input_box.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.input_box.setTabChangesFocus(True)
+        self.input_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.input_box.setMinimumHeight(36)
+        self.input_box.document().documentLayout().documentSizeChanged.connect(self._resize_input)
         self._build_skill_completer()
+        self.input_box.installEventFilter(self)
+        layout.addWidget(self.input_box)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
         self.model_combo = QComboBox()
         self.model_combo.setObjectName("modelCombo")
+        self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.model_combo.setToolTip(get_text("chat_model_label", self._lang))
         self.model_combo.currentIndexChanged.connect(self._model_selected)
         self.skills_button = QPushButton(get_text("skills_title", self._lang))
@@ -919,21 +933,34 @@ class ChatWindow(QWidget):
         self.mic_button.setFont(QFont("Segoe MDL2 Assets"))
         self.mic_button.setToolTip(get_text("btn_voice", self._lang))
         self.mic_button.clicked.connect(lambda _checked=False: self.event.emit("mic", None))
-        input_row.addWidget(self.attach_button)
-        input_row.addWidget(self.input_box, 1)
-        input_row.addWidget(self.model_combo)
-        input_row.addWidget(self.skills_button)
-        input_row.addWidget(self.send_button)
-        input_row.addWidget(self.mic_button)
-        layout.addLayout(input_row)
+        controls.addWidget(self.attach_button)
+        controls.addWidget(self.model_combo, 1)
+        controls.addWidget(self.skills_button)
+        controls.addWidget(self.send_button)
+        controls.addWidget(self.mic_button)
+        layout.addLayout(controls)
         return composer
+
+    def _resize_input(self, *_args) -> None:
+        height = self.input_box.document().documentLayout().documentSize().height()
+        self.input_box.setFixedHeight(max(36, min(140, int(math.ceil(height)) + 12)))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.input_box and event.type() == QEvent.KeyPress:
+            if self._skill_completer.popup().isVisible():
+                return False
+            if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
+                    and not event.modifiers() & Qt.ShiftModifier):
+                self._handle_send()
+                return True
+        return super().eventFilter(watched, event)
 
     def _show_home(self) -> None:
         self._home = True
         self._hide_skill_completer()
         if self.composer.parent() is not self.home_page:
             self.chat_composer_layout.removeWidget(self.composer)
-            self.home_layout.addWidget(self.composer, 0, Qt.AlignHCenter)
+            self.home_composer_layout.insertWidget(1, self.composer, 1)
         self._content_stack.setCurrentWidget(self.home_page)
         self.composer.setMaximumWidth(720)
         self.skills_button.hide()
@@ -946,7 +973,7 @@ class ChatWindow(QWidget):
             return
         self._home = False
         if self.composer.parent() is not self.chat_composer_slot:
-            self.home_layout.removeWidget(self.composer)
+            self.home_composer_layout.removeWidget(self.composer)
             self.chat_composer_layout.addWidget(self.composer)
         self._content_stack.setCurrentWidget(self.chat_page)
         self.composer.setMaximumWidth(960)
@@ -1029,8 +1056,8 @@ class ChatWindow(QWidget):
         if not self.input_box.hasFocus() or not self.input_box.isEnabled():
             self._hide_skill_completer()
             return
-        text = self.input_box.text()
-        position = self.input_box.cursorPosition()
+        text = self.input_box.toPlainText()
+        position = self.input_box.textCursor().position()
         match = SKILL_TOKEN_RE.search(text[:position])
         if not match:
             self._hide_skill_completer()
@@ -1045,9 +1072,9 @@ class ChatWindow(QWidget):
         if self._skill_completer.completionCount() == 0:
             self._hide_skill_completer()
             return
-        self._skill_completer.complete(
-            QRect(0, self.input_box.height(), self.input_box.width(), 1)
-        )
+        popup_rect = self.input_box.cursorRect()
+        popup_rect.setWidth(self.input_box.width() - popup_rect.x())
+        self._skill_completer.complete(popup_rect)
         self._skill_completer.popup().setCurrentIndex(
             self._skill_completer.completionModel().index(0, 0)
         )
@@ -1061,15 +1088,17 @@ class ChatWindow(QWidget):
         if token is None:
             return
         start, position = token
-        text = self.input_box.text()
+        text = self.input_box.toPlainText()
         end = position
         while end < len(text) and re.match(r"[A-Za-z0-9_.-]", text[end]):
             end += 1
         if end < len(text) and text[end].isspace():
             end += 1
         replacement = f"@{name.lstrip('@')} "
-        self.input_box.setText(text[:start] + replacement + text[end:])
-        self.input_box.setCursorPosition(start + len(replacement))
+        cursor = self.input_box.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.KeepAnchor)
+        cursor.insertText(replacement)
         self._hide_skill_completer()
         self.input_box.setFocus()
 
@@ -1567,7 +1596,7 @@ class ChatWindow(QWidget):
         if self._stop_mode:
             self.event.emit("stop", None)
         else:
-            self.event.emit("send", self.input_box.text())
+            self.event.emit("send", self.input_box.toPlainText())
 
     def _pick_attachments(self) -> None:
         paths, _filter = QFileDialog.getOpenFileNames(
