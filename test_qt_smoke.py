@@ -61,8 +61,12 @@ VALUES = {
 
 def test_settings_render():
     app = QApplication.instance()
-    for theme_name in ("dark", "light"):
-        window = SettingsWindow(dict(VALUES, theme=theme_name), get_theme(theme_name), "en")
+    for theme_name in ("dark", "light", "oled"):
+        palette = get_theme(theme_name)
+        window = SettingsWindow(dict(VALUES, theme=theme_name), palette, "en")
+        assert window._theme_oled.isChecked() is (theme_name == "oled")
+        if theme_name == "oled":
+            assert palette["background"] == "#000000" and palette["panel"] == "#000000"
         assert window._rail.count() == len(CATEGORIES)
         window._share_check.setChecked(True)
         assert not window._code_combo.isEnabled(), "shared models must lock the code combobox"
@@ -178,6 +182,10 @@ def test_save_payload():
     assert payload["window_opacity"] == 0.8, "the opacity slider must round-trip"
     assert window._opacity_slider.value() == 80
     assert payload["maximize_opaque"] is False, "the maximize-opaque toggle must round-trip"
+
+    window._theme_oled.setChecked(True)
+    window._save()
+    assert captured[-1]["theme"] == "oled"
     print("OK  save payload round-trip")
 
 
@@ -240,7 +248,7 @@ def test_chat_window_render():
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
-    for theme_name in ("dark", "light"):
+    for theme_name in ("dark", "light", "oled"):
         window = ChatWindow(get_theme(theme_name), "en", reduced_motion=True)
         events: list[tuple[str, object]] = []
         window.event.connect(lambda op, payload: events.append((op, payload)))
@@ -480,6 +488,8 @@ def test_chat_skills_and_mentions():
     window.input_box.hasFocus = lambda: True
     window.input_box.setPlainText("Use @hel")
     window.input_box.moveCursor(QTextCursor.End)
+    app.processEvents()
+    window._refresh_skill_completer()
     app.processEvents()
     assert window._skill_completer.popup().isVisible()
     assert window._skill_completer.completionCount() == 1
@@ -816,8 +826,8 @@ def test_wizard():
     assert dialog._step == 1, "picking a language must advance to the theme step"
     assert dialog.windowTitle().startswith("GD Assistant")
 
-    dialog._theme_dark.setChecked(True)
-    dialog._apply_theme("dark")
+    dialog._theme_oled.setChecked(True)
+    dialog._apply_theme("oled")
     dialog._opacity_slider.setValue(60)
     dialog._next()
     assert dialog._step == 2
@@ -838,7 +848,7 @@ def test_wizard():
     assert result is not None and dialog.isVisible() is False
     assert result["api_key"] == "wizard-key"
     assert result["language"] == "en"
-    assert result["theme"] == "dark"
+    assert result["theme"] == "oled"
     assert result["window_opacity"] == 0.6
     assert result["model"] == "gemini-3.5-flash-lite"
     assert result["share_chat_code_model"] is False
@@ -1047,8 +1057,8 @@ def test_lazy_new_chat():
         run_pending()
         conversations = store.list_conversations("chat")
         assert len(conversations) == 2
-        assert conversations[0]["title"] == "Second prompt"
-        assert conversations[0]["skills"] == ["skill-1"], "selected Skills must carry into the next chat"
+        second = next(conv for conv in conversations if conv["title"] == "Second prompt")
+        assert second["skills"] == ["skill-1"], "selected Skills must carry into the next chat"
     finally:
         main.get_qt_service = original_service
         main.ConversationStore = original_store

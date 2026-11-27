@@ -185,13 +185,22 @@ class WizardDialog(QDialog):
         self._heading(layout, "wizard_prefs_heading", "wizard_prefs_sub")
         self._theme_light = QRadioButton(get_text("appearance_light", self._lang))
         self._theme_dark = QRadioButton(get_text("appearance_dark", self._lang))
-        self._theme_light.setChecked(self._theme != "dark")
+        self._theme_oled = QRadioButton(get_text("appearance_oled", self._lang))
+        self._theme_light.setChecked(self._theme == "light")
         self._theme_dark.setChecked(self._theme == "dark")
+        self._theme_oled.setChecked(self._theme == "oled")
         self._theme_light.toggled.connect(
-            lambda _c: self._apply_theme("light" if self._theme_light.isChecked() else "dark")
+            lambda checked: self._apply_theme("light") if checked else None
+        )
+        self._theme_dark.toggled.connect(
+            lambda checked: self._apply_theme("dark") if checked else None
+        )
+        self._theme_oled.toggled.connect(
+            lambda checked: self._apply_theme("oled") if checked else None
         )
         layout.addWidget(self._theme_light)
         layout.addWidget(self._theme_dark)
+        layout.addWidget(self._theme_oled)
         layout.addSpacing(14)
 
         layout.addWidget(QLabel(get_text("opacity_label", self._lang)))
@@ -319,7 +328,7 @@ class WizardDialog(QDialog):
         mic_position = self._mic_combo.currentIndex()
         self._result = {
             "language": self._lang,
-            "theme": "dark" if self._theme_dark.isChecked() else "light",
+            "theme": self._theme,
             "window_opacity": round(self._opacity_slider.value() / 100, 2),
             "api_key": self._key_edit.text().strip(),
             "model": self._model_combo.currentText().strip(),

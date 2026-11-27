@@ -784,7 +784,7 @@ def run_setup_wizard_theme(lang: str) -> str | None:
     import tkinter as tk
     result = {"theme": DEFAULT_THEME, "success": False}
 
-    root, colors = open_wizard_window(get_text("wizard_prefs_title", lang), "400x200", "light")
+    root, colors = open_wizard_window(get_text("wizard_prefs_title", lang), "400x240", "light")
 
     label_options = {"bg": colors["background"], "fg": colors["foreground"]}
     tk.Label(root, text=get_text("wizard_prefs_heading", lang), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
@@ -800,6 +800,7 @@ def run_setup_wizard_theme(lang: str) -> str | None:
     light_btn.pack(pady=5)
     light_btn.focus_set()
     tk.Button(root, text=get_text("appearance_dark", lang), command=lambda: on_select("dark"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
+    tk.Button(root, text=get_text("appearance_oled", lang), command=lambda: on_select("oled"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
 
     root.bind("<Return>", lambda _event: on_select("light"))
     root.mainloop()

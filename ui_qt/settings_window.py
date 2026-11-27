@@ -380,14 +380,20 @@ class SettingsWindow(QWidget):
         self._section(layout, "appearance_label")
         self._theme_dark = QRadioButton(get_text("appearance_dark", self._lang))
         self._theme_light = QRadioButton(get_text("appearance_light", self._lang))
-        is_light = str(self._values.get("theme", "dark")).lower() == "light"
-        self._theme_light.setChecked(is_light)
-        self._theme_dark.setChecked(not is_light)
+        self._theme_oled = QRadioButton(get_text("appearance_oled", self._lang))
+        theme = str(self._values.get("theme", "dark")).lower()
+        if theme not in ("dark", "light", "oled"):
+            theme = "dark"
+        self._theme_dark.setChecked(theme == "dark")
+        self._theme_light.setChecked(theme == "light")
+        self._theme_oled.setChecked(theme == "oled")
         theme_group = QButtonGroup(page)
         theme_group.addButton(self._theme_dark)
         theme_group.addButton(self._theme_light)
+        theme_group.addButton(self._theme_oled)
         layout.addWidget(self._theme_dark)
         layout.addWidget(self._theme_light)
+        layout.addWidget(self._theme_oled)
         layout.addSpacing(10)
 
         self._section(layout, "accent_color")
@@ -639,7 +645,11 @@ class SettingsWindow(QWidget):
             "wake_word_enabled": self._wake_check.isChecked(),
             "wake_phrase": self._wake_edit.text().strip(),
             "voice_orb_enabled": self._orb_check.isChecked(),
-            "theme": "light" if self._theme_light.isChecked() else "dark",
+            "theme": (
+                "light" if self._theme_light.isChecked()
+                else "oled" if self._theme_oled.isChecked()
+                else "dark"
+            ),
             "accent_color": accent_color,
             "code_mode": self._code_mode_payload(),
             "language": "vi" if self._lang_vi.isChecked() else "en",
