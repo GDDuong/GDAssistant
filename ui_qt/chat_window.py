@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import math
 import re
-from html import escape
 
 from PySide6.QtCore import (
     QAbstractAnimation,
@@ -45,6 +44,9 @@ from PySide6.QtGui import (
     QTextCursor,
     QTextDocument,
     QTextDocumentFragment,
+    QTextFormat,
+    QTextLength,
+    QTextTableCellFormat,
     QTextTable,
 )
 from PySide6.QtWidgets import (
@@ -1109,6 +1111,7 @@ class ChatWindow(QWidget):
             return
         self._palette = dict(palette)
         self._is_light = QColor(palette["panel"]).lightness() > 128
+        self._bubble_bg = QColor(palette["button_active"] if self._is_light else palette["button"])
         self._code_bg = QColor(palette["button_active"])
         inline_bg = QColor(palette["input"])
         inline_bg.setAlpha(180)
@@ -1478,45 +1481,60 @@ class ChatWindow(QWidget):
         self._scroll_end()
 
     def _insert_user_bubble(self, cursor: QTextCursor, text: str) -> None:
-        parts: list[str] = []
-        position = 0
-        for match in MENTION_RE.finditer(text):
-            parts.append(escape(text[position:match.start()]).replace("\n", "<br>"))
-            parts.append(
-                f'<span style="color:{self._mention_color.name()};font-weight:600;">'
-                f'{escape(match.group(0))}</span>'
-            )
-            position = match.end()
-        parts.append(escape(text[position:]).replace("\n", "<br>"))
-        background = self._palette["button"]
-        temporary = QTextDocument()
-        temporary.setDefaultFont(self.transcript.font())
-        temporary.setHtml(
-            '<table width="72%" align="right" cellspacing="0" cellpadding="0" border="0">'
-            f'<tr><td width="14" height="14" bgcolor="transparent"></td>'
-            f'<td height="14" bgcolor="{background}"></td>'
-            '<td width="14" bgcolor="transparent"></td></tr>'
-            f'<tr><td width="14" bgcolor="{background}"></td>'
-            f'<td bgcolor="{background}" style="padding:12px 16px;color:{self._palette["foreground"]};">'
-            f'{"".join(parts)}</td>'
-            f'<td width="14" bgcolor="{background}"></td></tr>'
-            '<tr><td width="14" height="14" bgcolor="transparent"></td>'
-            f'<td height="14" bgcolor="{background}"></td>'
-            '<td width="14" bgcolor="transparent"></td></tr></table>'
-        )
-        cursor.insertFragment(QTextDocumentFragment(temporary))
+        table = cursor.insertTable(3, 3)
+        table_format = table.format()
+        table_format.setAlignment(Qt.AlignRight)
+        table_format.setWidth(QTextLength(QTextLength.PercentageLength, 72))
+        table_format.setColumnWidthConstraints([
+            QTextLength(QTextLength.FixedLength, 14),
+            QTextLength(QTextLength.PercentageLength, 72),
+            QTextLength(QTextLength.FixedLength, 14),
+        ])
+        table_format.setCellPadding(0)
+        table_format.setBorder(0)
+        table_format.clearBackground()
+        table_format.setProperty(QTextFormat.UserProperty, "user-bubble")
+        table.setFormat(table_format)
+
+        background = self._bubble_bg
+        for row in range(3):
+            for column in range(3):
+                cell = table.cellAt(row, column)
+                cell_format = QTextTableCellFormat()
+                if row in (0, 2) and column in (0, 2):
+                    cell_format.clearBackground()
+                else:
+                    cell_format.setBackground(background)
+                cell_format.setPadding(0)
+                cell.setFormat(cell_format)
+                block_format = QTextBlockFormat()
+                if row in (0, 2):
+                    block_format.setLineHeight(14, QTextBlockFormat.FixedHeight.value)
+                cell.firstCursorPosition().setBlockFormat(block_format)
+
+        content = table.cellAt(1, 1)
+        content_format = QTextTableCellFormat()
+        content_format.setBackground(background)
+        content_format.setTopPadding(12)
+        content_format.setBottomPadding(12)
+        content_format.setLeftPadding(16)
+        content_format.setRightPadding(16)
+        content.setFormat(content_format)
+        self._insert_mentions(content.firstCursorPosition(), text)
+        cursor.setPosition(cursor.document().rootFrame().lastPosition())
 
     def _restyle_user_bubbles(self) -> None:
-        background = QColor(self._palette["button"])
+        background = self._bubble_bg
         for frame in self.transcript.document().rootFrame().childFrames():
-            if not isinstance(frame, QTextTable):
+            if (not isinstance(frame, QTextTable)
+                    or frame.format().stringProperty(QTextFormat.UserProperty) != "user-bubble"):
                 continue
             for row in range(3):
                 for column in range(3):
                     if row in (0, 2) and column in (0, 2):
                         continue
                     cell = frame.cellAt(row, column)
-                    cell_format = cell.format()
+                    cell_format = QTextTableCellFormat(cell.format())
                     cell_format.setBackground(background)
                     cell.setFormat(cell_format)
 

@@ -235,6 +235,8 @@ def test_chat_home_and_model():
 
 
 def test_chat_window_render():
+    from PySide6.QtGui import QTextTable
+
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
@@ -275,6 +277,13 @@ def test_chat_window_render():
         # A fenced block used to leak its background into the paragraph
         # separator and tint the next message (see _reset_tail_formats).
         document = window.transcript.document()
+        bubble = next(
+            frame for frame in document.rootFrame().childFrames()
+            if isinstance(frame, QTextTable)
+        )
+        assert document.find("Heading").block().position() > bubble.lastPosition(), (
+            "assistant replies must continue after the bubble, not inside its corner cell"
+        )
         streamed_block = document.find("streamed piece done").block()
         assert streamed_block.blockFormat().background().style() == Qt.NoBrush, (
             "streamed reply must not inherit the code block background"
@@ -380,7 +389,7 @@ def test_v06_settings_payload():
 
 
 def test_chat_skills_and_mentions():
-    from PySide6.QtGui import QColor, QTextCursor, QTextTable
+    from PySide6.QtGui import QColor, QTextCursor, QTextFormat, QTextTable
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
@@ -412,7 +421,12 @@ def test_chat_skills_and_mentions():
     tables = [frame for frame in document.rootFrame().childFrames() if isinstance(frame, QTextTable)]
     assert len(tables) == 1, "user messages should render as one rounded bubble table"
     assert tables[0].rows() == 3 and tables[0].columns() == 3
+    assert tables[0].format().background().style() == Qt.NoBrush
+    assert tables[0].format().border() == 0
+    assert tables[0].format().stringProperty(QTextFormat.UserProperty) == "user-bubble"
     assert tables[0].cellAt(1, 1).format().background().color() == QColor(get_theme("dark")["button"])
+    for corner in ((0, 0), (0, 2), (2, 0), (2, 2)):
+        assert tables[0].cellAt(*corner).format().background().style() == Qt.NoBrush
     for name in ("@helper", "@reviewer"):
         position = window.transcript.toPlainText().index(name)
         cursor = QTextCursor(document)
@@ -432,6 +446,11 @@ def test_chat_skills_and_mentions():
     window.input_box.moveCursor(QTextCursor.End)
     app.processEvents()
     assert not window._skill_completer.popup().isVisible(), "mentions inside words must not trigger"
+
+    window.apply_op("palette", {"palette": get_theme("light")})
+    assert tables[0].cellAt(1, 1).format().background().color() == QColor(
+        get_theme("light")["button_active"]
+    ), "bubble restyling must keep light mode readable"
     window.close()
     print("OK  Qt @ autocomplete + skills event + blue mention formatting")
 
