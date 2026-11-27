@@ -29,6 +29,7 @@ from PySide6.QtCore import (
     QPoint,
     Qt,
     QStringListModel,
+    QPropertyAnimation,
     QVariantAnimation,
     Signal,
 )
@@ -55,6 +56,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
     QFileDialog,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -87,6 +89,7 @@ SIDEBAR_RADIUS = 12
 ENTRANCE_MS = 170
 ENTRANCE_RISE_PX = 10
 COLLAPSE_MS = 150
+PAGE_FADE_MS = 240
 
 DEFAULT_SIZE = (840, 620)
 MIN_SIZE = (660, 480)
@@ -767,6 +770,7 @@ class ChatWindow(QWidget):
             self.move(geometry.topLeft())
 
         self._build_ui()
+        self._setup_page_transition()
         self._apply_palette(self._palette)
 
         self._entrance = RiseEntrance(self, ENTRANCE_MS, ENTRANCE_RISE_PX)
@@ -957,31 +961,99 @@ class ChatWindow(QWidget):
                 return True
         return super().eventFilter(watched, event)
 
+    def _setup_page_transition(self) -> None:
+        self._home_mix = 0.0
+        self._page_target: str | None = None
+        self._page_switched = True
+        self._page_effect = QGraphicsOpacityEffect(self._content_stack)
+        self._content_stack.setGraphicsEffect(self._page_effect)
+        self._page_anim = QPropertyAnimation(self._page_effect, b"opacity", self)
+        self._page_anim.setDuration(PAGE_FADE_MS)
+        self._page_anim.setEasingCurve(QEasingCurve.InOutSine)
+        self._page_anim.setKeyValueAt(0.0, 1.0)
+        self._page_anim.setKeyValueAt(0.45, 0.0)
+        self._page_anim.setKeyValueAt(0.55, 0.0)
+        self._page_anim.setKeyValueAt(1.0, 1.0)
+        self._page_anim.valueChanged.connect(self._update_page_transition)
+        self._page_anim.finished.connect(self._finish_page_transition)
+        self._glow_page_anim = QVariantAnimation(self)
+        self._glow_page_anim.setDuration(PAGE_FADE_MS)
+        self._glow_page_anim.setEasingCurve(QEasingCurve.InOutSine)
+        self._glow_page_anim.valueChanged.connect(self._set_home_mix)
+
     def _show_home(self) -> None:
-        self._home = True
-        self._hide_skill_completer()
-        if self.composer.parent() is not self.home_page:
-            self.chat_composer_layout.removeWidget(self.composer)
-            self.home_composer_layout.insertWidget(1, self.composer, 1)
-        self._content_stack.setCurrentWidget(self.home_page)
-        self.composer.setMaximumWidth(720)
-        self.skills_button.hide()
-        self.send_button.hide()
-        self._status_label.hide()
-        self.update()
+        self._transition_page("home")
 
     def _show_chat(self) -> None:
-        if not self._home:
+        self._transition_page("chat")
+
+    def _transition_page(self, target: str) -> None:
+        if not hasattr(self, "_page_anim"):
+            self._switch_page(target)
             return
-        self._home = False
-        if self.composer.parent() is not self.chat_composer_slot:
-            self.home_composer_layout.removeWidget(self.composer)
-            self.chat_composer_layout.addWidget(self.composer)
-        self._content_stack.setCurrentWidget(self.chat_page)
-        self.composer.setMaximumWidth(960)
-        self.skills_button.show()
-        self.send_button.show()
-        self._status_label.show()
+        if target == self._page_target and self._page_anim.state() == QAbstractAnimation.Running:
+            return
+        current = "home" if self._home else "chat"
+        target_mix = 0.0 if target == "home" else 1.0
+        if self._reduced_motion:
+            self._page_anim.stop()
+            self._glow_page_anim.stop()
+            self._page_target = None
+            self._page_effect.setOpacity(1.0)
+            self._switch_page(target)
+            self._set_home_mix(target_mix)
+            return
+        if target == current and self._page_target is None:
+            self._set_home_mix(target_mix)
+            return
+        self._page_target = target
+        self._page_switched = False
+        self._page_anim.stop()
+        self._glow_page_anim.stop()
+        self._page_effect.setOpacity(1.0)
+        self._glow_page_anim.setStartValue(self._home_mix)
+        self._glow_page_anim.setEndValue(target_mix)
+        self._page_anim.start()
+        self._glow_page_anim.start()
+
+    def _switch_page(self, target: str) -> None:
+        if target == "home":
+            self._home = True
+            self._hide_skill_completer()
+            if self.composer.parent() is not self.home_page:
+                self.chat_composer_layout.removeWidget(self.composer)
+                self.home_composer_layout.insertWidget(1, self.composer, 1)
+            self._content_stack.setCurrentWidget(self.home_page)
+            self.composer.setMaximumWidth(720)
+            self.skills_button.hide()
+            self.send_button.hide()
+            self._status_label.hide()
+        else:
+            self._home = False
+            if self.composer.parent() is not self.chat_composer_slot:
+                self.home_composer_layout.removeWidget(self.composer)
+                self.chat_composer_layout.addWidget(self.composer)
+            self._content_stack.setCurrentWidget(self.chat_page)
+            self.composer.setMaximumWidth(960)
+            self.skills_button.show()
+            self.send_button.show()
+            self._status_label.show()
+        self.update()
+
+    def _update_page_transition(self, value: float) -> None:
+        if not self._page_switched and value <= 0.5 and self._page_target is not None:
+            self._page_switched = True
+            self._switch_page(self._page_target)
+
+    def _finish_page_transition(self) -> None:
+        if not self._page_switched and self._page_target is not None:
+            self._switch_page(self._page_target)
+        self._page_target = None
+        self._page_switched = True
+        self._page_effect.setOpacity(1.0)
+
+    def _set_home_mix(self, value: float) -> None:
+        self._home_mix = max(0.0, min(1.0, float(value)))
         self.update()
 
     def _set_models(self, payload: dict) -> None:
@@ -1149,20 +1221,22 @@ class ChatWindow(QWidget):
         clip.addRoundedRect(panel, radius, radius)
         painter.setClipPath(clip)
         angle = self._glow_phase * math.tau
-        if self._home:
-            center = panel.center() + QPoint(
-                int(panel.width() * 0.10 * math.sin(angle)),
-                int(-panel.height() * 0.06 + panel.height() * 0.04 * math.cos(angle)),
-            )
-            glow_radius = panel.width() * 0.58
-            alpha = 42 if not self._is_light else 30
-        else:
-            center = QPoint(
-                panel.center().x() + int(panel.width() * 0.07 * math.sin(angle)),
-                panel.top() + int(panel.height() * 0.12 + panel.height() * 0.02 * math.cos(angle)),
-            )
-            glow_radius = panel.width() * 0.50
-            alpha = 34 if not self._is_light else 24
+        home_center = panel.center() + QPoint(
+            int(panel.width() * 0.10 * math.sin(angle)),
+            int(-panel.height() * 0.06 + panel.height() * 0.04 * math.cos(angle)),
+        )
+        chat_center = QPoint(
+            panel.center().x() + int(panel.width() * 0.07 * math.sin(angle)),
+            panel.top() + int(panel.height() * 0.12 + panel.height() * 0.02 * math.cos(angle)),
+        )
+        mix = self._home_mix
+        center = QPoint(
+            round(home_center.x() + (chat_center.x() - home_center.x()) * mix),
+            round(home_center.y() + (chat_center.y() - home_center.y()) * mix),
+        )
+        glow_radius = panel.width() * (0.58 + (0.50 - 0.58) * mix)
+        light_alpha = 30 + (24 - 30) * mix
+        alpha = round(light_alpha if self._is_light else 42 + (34 - 42) * mix)
         accent = QColor(self._palette["accent"])
         accent.setAlpha(alpha)
         glow = QRadialGradient(center, glow_radius)

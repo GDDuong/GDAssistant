@@ -186,7 +186,7 @@ def test_chat_home_and_model():
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
-    window = ChatWindow(get_theme("dark"), "vi")
+    window = ChatWindow(get_theme("dark"), "vi", reduced_motion=True)
     events: list[tuple[str, object]] = []
     window.event.connect(lambda op, payload: events.append((op, payload)))
     window.apply_op("models", {
@@ -241,7 +241,7 @@ def test_chat_window_render():
 
     app = QApplication.instance()
     for theme_name in ("dark", "light"):
-        window = ChatWindow(get_theme(theme_name), "en")
+        window = ChatWindow(get_theme(theme_name), "en", reduced_motion=True)
         events: list[tuple[str, object]] = []
         window.event.connect(lambda op, payload: events.append((op, payload)))
 
@@ -304,6 +304,50 @@ def test_chat_window_render():
         assert window.grab().save(str(path))
         window.close()
         print(f"OK  chat window render {theme_name} ({path})")
+
+
+def test_chat_page_transition():
+    import time
+
+    from PySide6.QtCore import QAbstractAnimation
+
+    from ui_qt.chat_window import ChatWindow
+
+    app = QApplication.instance()
+    window = ChatWindow(get_theme("dark"), "en")
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    app.processEvents()
+
+    for target in ("chat", "home"):
+        previous_home = window._home
+        window._transition_page(target)
+        assert window._home is previous_home, "the old page must remain until the fade-out midpoint"
+        assert window._page_anim.state() == QAbstractAnimation.Running
+        lowest_opacity = 1.0
+        deadline = time.monotonic() + 2.0
+        while window._page_anim.state() == QAbstractAnimation.Running:
+            app.processEvents()
+            lowest_opacity = min(lowest_opacity, window._page_effect.opacity())
+            assert time.monotonic() < deadline, "page fade did not finish"
+            time.sleep(0.005)
+        assert lowest_opacity <= 0.05, lowest_opacity
+        assert window._page_effect.opacity() > 0.99
+        assert window._home is (target == "home")
+        assert window._home_mix == (0.0 if target == "home" else 1.0)
+        expected_page = window.home_page if target == "home" else window.chat_page
+        assert window._content_stack.currentWidget() is expected_page
+    window.close()
+
+    reduced = ChatWindow(get_theme("dark"), "en", reduced_motion=True)
+    reduced._show_chat()
+    assert not reduced._home and reduced._home_mix == 1.0
+    assert reduced._page_anim.state() == QAbstractAnimation.Stopped
+    assert reduced._page_effect.opacity() == 1.0
+    reduced._show_home()
+    assert reduced._home and reduced._home_mix == 0.0
+    reduced.close()
+    print("OK  Home/chat content crossfade + moving glow + reduced-motion bypass")
 
 
 def test_chat_composer_resize():
@@ -393,7 +437,7 @@ def test_chat_skills_and_mentions():
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
-    window = ChatWindow(get_theme("dark"), "en")
+    window = ChatWindow(get_theme("dark"), "en", reduced_motion=True)
     events: list[tuple[str, object]] = []
     window.event.connect(lambda op, payload: events.append((op, payload)))
     window.apply_op("skills", {
@@ -946,6 +990,7 @@ def run() -> None:
     test_v06_settings_payload()
     test_chat_home_and_model()
     test_chat_window_render()
+    test_chat_page_transition()
     test_chat_composer_resize()
     test_chat_skills_and_mentions()
     test_chat_rail_and_scroll()
