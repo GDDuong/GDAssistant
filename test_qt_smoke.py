@@ -212,6 +212,14 @@ def test_chat_home_and_model():
     window.settings_button.click()
     assert events[-1] == ("settings_open", None), events
 
+    assert window.mic_button.text() == "\uE720"
+    assert window.mic_button.toolTip() == get_text("btn_voice", "vi")
+    window.apply_op("mic_text", {"text": "Listening..."})
+    assert window.mic_button.text() == "\uE720", "status text must not replace the mic icon"
+    assert window.mic_button.toolTip() == "Listening..."
+    window.mic_button.click()
+    assert events[-1] == ("mic", None), events
+
     path = Path(tempfile.gettempdir()) / "gd_qt_home_vi.png"
     assert window.grab().save(str(path))
     window.apply_op("append", {"speaker": "You", "text": "Xin chào", "markdown": False})

@@ -324,8 +324,10 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         color: {palette["foreground"]};
         border: none;
         border-radius: 10px;
-        padding: 7px 14px;
-        min-width: 88px;
+        padding: 0px;
+        min-width: 38px;
+        max-width: 38px;
+        min-height: 32px;
     }}
     QPushButton#micButton:hover {{ background: {_rgba(QColor(palette["button_active"]), 225)}; }}
     QPushButton#micButton:disabled {{ color: {palette["muted"]}; }}
@@ -912,8 +914,10 @@ class ChatWindow(QWidget):
         self.send_button = QPushButton(get_text("btn_send", self._lang))
         self.send_button.setObjectName("sendButton")
         self.send_button.clicked.connect(lambda _checked=False: self._handle_send())
-        self.mic_button = QPushButton(get_text("btn_voice", self._lang))
+        self.mic_button = QPushButton("\uE720")
         self.mic_button.setObjectName("micButton")
+        self.mic_button.setFont(QFont("Segoe MDL2 Assets"))
+        self.mic_button.setToolTip(get_text("btn_voice", self._lang))
         self.mic_button.clicked.connect(lambda _checked=False: self.event.emit("mic", None))
         input_row.addWidget(self.attach_button)
         input_row.addWidget(self.input_box, 1)
@@ -1288,7 +1292,7 @@ class ChatWindow(QWidget):
         elif op == "send_mode":
             self._set_send_mode(bool(data.get("stop")))
         elif op == "mic_text":
-            self.mic_button.setText(str(data.get("text", "")))
+            self.mic_button.setToolTip(str(data.get("text", "")))
         elif op == "status":
             self._status_label.setText(str(data.get("text", "")))
         elif op == "focus_input":
