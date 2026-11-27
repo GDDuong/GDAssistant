@@ -751,14 +751,19 @@ def test_opacity_and_maximize():
     window.apply_op("opacity", {"value": "junk"})
     assert window._opacity == 0.4, "non-numeric opacity must be ignored"
 
+    normal_margins = window._root_layout.contentsMargins()
     window.toggle_maximize()
     app.processEvents()
     assert window.isMaximized()
     assert window._maximized, "changeEvent must track the maximized state"
     assert window._header.maximize_button.text() == "\u2750"
+    margins = window._root_layout.contentsMargins()
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 0, 0, 0)
     glass = window._glass_pixmap()
     assert glass.width() == window.width(), "maximized glass must fill the window (no shadow margin)"
     assert center_alpha(window) == 255, "maximized is fully opaque by default"
+    path = Path(tempfile.gettempdir()) / "gd_qt_chat_maximized.png"
+    assert window.grab().save(str(path))
 
     window.apply_op("opacity", {"value": 0.5, "maximize_opaque": False})
     app.processEvents()
@@ -768,10 +773,11 @@ def test_opacity_and_maximize():
     window.toggle_maximize()
     app.processEvents()
     assert not window.isMaximized() and not window._maximized
+    assert window._root_layout.contentsMargins() == normal_margins
     assert window._header.maximize_button.text() == "\u25A1"
     assert center_alpha(window) < 255, "restoring keeps the slider opacity"
     window.close()
-    print("OK  opacity op + clamp + maximize square-glass round-trip")
+    print(f"OK  opacity op + clamp + maximize edge-to-edge round-trip ({path})")
 
 
 def test_toggle_switch():

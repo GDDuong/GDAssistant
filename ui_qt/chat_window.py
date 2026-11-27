@@ -779,6 +779,7 @@ class ChatWindow(QWidget):
 
     def _build_ui(self) -> None:
         root_layout = QVBoxLayout(self)
+        self._root_layout = root_layout
         root_layout.setContentsMargins(
             SHADOW_MARGIN + 16, SHADOW_MARGIN + 12, SHADOW_MARGIN + 16, SHADOW_MARGIN + 10
         )
@@ -1315,6 +1316,13 @@ class ChatWindow(QWidget):
             if maximized != self._maximized:
                 self._maximized = maximized
                 self._header.set_maximized(maximized)
+                if maximized:
+                    self._root_layout.setContentsMargins(0, 0, 0, 0)
+                else:
+                    self._root_layout.setContentsMargins(
+                        SHADOW_MARGIN + 16, SHADOW_MARGIN + 12,
+                        SHADOW_MARGIN + 16, SHADOW_MARGIN + 10,
+                    )
                 self.update()
         super().changeEvent(event)
 
