@@ -375,10 +375,14 @@ def test_chat_rail_and_scroll():
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
+    from PySide6.QtCore import QAbstractAnimation
+
     window = ChatWindow(get_theme("dark"), "en", reduced_motion=True)
     window.setAttribute(Qt.WA_DontShowOnScreen)
     window.show()
     app.processEvents()
+    assert window._glow_anim.state() == QAbstractAnimation.Stopped
+    assert window._glow_phase == 0.25
 
     # Taskbar click-to-minimize needs WS_MINIMIZEBOX on the frameless window.
     assert window.windowFlags() & Qt.WindowMinimizeButtonHint, (
@@ -439,6 +443,12 @@ def test_chat_motion_tracking():
     window.setAttribute(Qt.WA_DontShowOnScreen)
     window.show()
     app.processEvents()
+    phase_before = window._glow_phase
+    deadline = time.monotonic() + 0.6
+    while time.monotonic() < deadline and window._glow_phase == phase_before:
+        app.processEvents()
+        time.sleep(0.005)
+    assert window._glow_phase != phase_before, "idle ambient glow should drift slowly"
 
     sidebar = window.sidebar
     handle = sidebar._toggle_button

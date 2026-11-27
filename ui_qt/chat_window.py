@@ -19,16 +19,19 @@ the inserted blocks to theme fenced code (``nonBreakableLines()``) and links.
 
 from __future__ import annotations
 
+import math
 import re
 from html import escape
 
 from PySide6.QtCore import (
+    QAbstractAnimation,
     QEvent,
     QEasingCurve,
     QPoint,
     QRect,
     Qt,
     QStringListModel,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -735,6 +738,14 @@ class ChatWindow(QWidget):
         self._opacity = max(0.4, min(1.0, float(opacity or 1.0)))
         self._maximize_opaque = bool(maximize_opaque)
         self._maximized = False
+        self._glow_phase = 0.25 if reduced_motion else 0.0
+        self._glow_anim = QVariantAnimation(self)
+        self._glow_anim.setDuration(18000)
+        self._glow_anim.setStartValue(0.0)
+        self._glow_anim.setEndValue(1.0)
+        self._glow_anim.setLoopCount(-1)
+        self._glow_anim.setEasingCurve(QEasingCurve.InOutSine)
+        self._glow_anim.valueChanged.connect(self._set_glow_phase)
 
         # WindowMinimizeButtonHint adds WS_MINIMIZEBOX, which the shell needs
         # for click-taskbar-button-to-minimize on this frameless window.
@@ -1081,7 +1092,48 @@ class ChatWindow(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.drawPixmap(0, 0, self._glass_pixmap())
+        self._paint_ambient_glow(painter)
         painter.end()
+
+    def _set_glow_phase(self, value: float) -> None:
+        self._glow_phase = float(value)
+        self.update()
+
+    def _paint_ambient_glow(self, painter: QPainter) -> None:
+        if self._maximized:
+            panel = self.rect()
+            radius = 0
+        else:
+            panel = self.rect().adjusted(
+                SHADOW_MARGIN, SHADOW_MARGIN, -SHADOW_MARGIN - 1, -SHADOW_MARGIN - 1
+            )
+            radius = PANEL_RADIUS
+        painter.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(panel, radius, radius)
+        painter.setClipPath(clip)
+        angle = self._glow_phase * math.tau
+        if self._home:
+            center = panel.center() + QPoint(
+                int(panel.width() * 0.10 * math.sin(angle)),
+                int(-panel.height() * 0.06 + panel.height() * 0.04 * math.cos(angle)),
+            )
+            glow_radius = panel.width() * 0.58
+            alpha = 42 if not self._is_light else 30
+        else:
+            center = QPoint(
+                panel.center().x() + int(panel.width() * 0.07 * math.sin(angle)),
+                panel.top() + int(panel.height() * 0.12 + panel.height() * 0.02 * math.cos(angle)),
+            )
+            glow_radius = panel.width() * 0.50
+            alpha = 34 if not self._is_light else 24
+        accent = QColor(self._palette["accent"])
+        accent.setAlpha(alpha)
+        glow = QRadialGradient(center, glow_radius)
+        glow.setColorAt(0.0, accent)
+        glow.setColorAt(1.0, Qt.transparent)
+        painter.fillRect(panel, glow)
+        painter.restore()
 
     def _glass_pixmap(self) -> QPixmap:
         # The shadow stack and panel only change with the window size or the
@@ -1099,7 +1151,6 @@ class ChatWindow(QWidget):
             self._opacity,
             self._maximize_opaque,
             self._maximized,
-            self._home,
         )
         if self._glass is not None and self._glass_key == key:
             return self._glass
@@ -1135,21 +1186,6 @@ class ChatWindow(QWidget):
             shadow_steps, SHADOW_ALPHA, SHADOW_OFFSET_Y,
             gradient_light=106, gradient_dark=104, highlight_alpha=30,
         )
-        if self._home:
-            painter.save()
-            clip = QPainterPath()
-            clip.addRoundedRect(panel, radius, radius)
-            painter.setClipPath(clip)
-            accent = QColor(self._palette["accent"])
-            accent.setAlpha(42 if not self._is_light else 30)
-            glow = QRadialGradient(
-                panel.center() + QPoint(panel.width() // 5, -panel.height() // 5),
-                panel.width() * 0.58,
-            )
-            glow.setColorAt(0.0, accent)
-            glow.setColorAt(1.0, Qt.transparent)
-            painter.fillRect(panel, glow)
-            painter.restore()
         painter.end()
         self._glass = pixmap
         self._glass_key = key
@@ -1180,6 +1216,15 @@ class ChatWindow(QWidget):
             return
         self.setWindowOpacity(0.0)
         self._entrance.play()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._reduced_motion and self._glow_anim.state() == QAbstractAnimation.Stopped:
+            self._glow_anim.start()
+
+    def hideEvent(self, event) -> None:
+        self._glow_anim.stop()
+        super().hideEvent(event)
 
     def closeEvent(self, event) -> None:
         # Hide, don't die: the window is persistent and the tray/hotkeys
