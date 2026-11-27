@@ -1283,7 +1283,7 @@ def launch_chat_ui(
         session = AssistantSession(
             client, model, personality,
             seed_messages=(current_conv or {}).get("messages"),
-            skills=(current_conv or {}).get("skills") or [],
+            skills=selected_skills(),
         )
         service.chat_op("models", {
             "models": list(COMMON_GEMINI_MODELS),
@@ -1419,8 +1419,24 @@ def launch_chat_ui(
         push_skills()
 
     def start_new_chat() -> None:
-        conv = store.create_conversation("chat", title=get_text("sidebar_new_chat", lang))
-        apply_chat_conversation(conv)
+        nonlocal current_conv, session
+        selected = selected_skills()
+        current_conv = None
+        session = AssistantSession(client, model, personality, skills=selected)
+        service.chat_op("clear")
+        push_sidebar_rows()
+        push_skills()
+
+    def ensure_current_conversation(title: str) -> dict[str, Any]:
+        nonlocal current_conv
+        if current_conv is None:
+            selected = selected_skills()
+            current_conv = store.create_conversation("chat", title=title)
+            current_conv["skills"] = selected
+            store.save_conversation(current_conv)
+            push_sidebar_rows()
+            push_skills()
+        return current_conv
 
     def open_chat_conversation(conv_id: str | None) -> None:
         if conv_id is None:
@@ -1559,13 +1575,18 @@ def launch_chat_ui(
     status = _StatusProxy()
     inputs_enabled = True
 
+    def selected_skills() -> list[str]:
+        if current_conv is not None:
+            return list(current_conv.get("skills") or [])
+        return list(session.skills)
+
     def skill_payload() -> dict[str, Any]:
         return {
             "skills": [
                 {"id": skill.id, "name": skill.name, "description": skill.description, "path": str(skill.path)}
                 for skill in session.skill_manager.discover()
             ],
-            "active": list((current_conv or {}).get("skills") or []),
+            "active": selected_skills(),
         }
 
     def push_skills() -> None:
@@ -1708,7 +1729,8 @@ def launch_chat_ui(
         else:
             add_message("You", message)
         request_text, binary_paths = prepare_message(message, files, debug=DEBUG_CONSOLE)
-        persist_chat_message(current_conv, "user", request_text)
+        request_conv = ensure_current_conversation(message or display_summary(files))
+        persist_chat_message(request_conv, "user", request_text)
         stream_pieces.clear()
         stop_event = threading.Event()
         active_stop_event = stop_event
@@ -1718,7 +1740,7 @@ def launch_chat_ui(
         set_send_stop_mode(True)
         threading.Thread(
             target=perform_text_request,
-            args=(f"[TEXT] {request_text}", session, current_conv, stop_event, binary_paths),
+            args=(f"[TEXT] {request_text}", session, request_conv, stop_event, binary_paths),
             daemon=True,
         ).start()
 
@@ -1756,7 +1778,16 @@ def launch_chat_ui(
 
             if orb is not None:
                 orb.show_state("thinking")
-            root.after(0, lambda: [add_message("You (Voice)", user_text), persist_chat_message(request_conv, "user", user_text), status.set(get_text("status_thinking", lang)), set_mic_label(get_text("status_thinking", lang))])
+
+            def commit_voice_message():
+                nonlocal request_conv
+                request_conv = ensure_current_conversation(user_text)
+                add_message("You (Voice)", user_text)
+                persist_chat_message(request_conv, "user", user_text)
+                status.set(get_text("status_thinking", lang))
+                set_mic_label(get_text("status_thinking", lang))
+
+            root.after(0, commit_voice_message)
             reply = strip_markdown(request_session.ask(f"[VOICE] {user_text}"))
 
             if orb is not None:
@@ -1950,7 +1981,7 @@ def launch_chat_ui(
                 session = AssistantSession(
                     client, model, personality,
                     seed_messages=(current_conv or {}).get("messages"),
-                    skills=(current_conv or {}).get("skills") or [],
+                    skills=selected_skills(),
                 )
                 if code_panel is not None:
                     code_panel.destroy()

@@ -961,6 +961,107 @@ def test_launch_chat_ui_smoke():
     print("OK  Qt launch wiring + bubble-only wake activation (Skills callback regression)")
 
 
+def test_lazy_new_chat():
+    import tkinter as tk
+
+    import main
+    from gd_core.conversations import ConversationStore
+
+    class FakeService:
+        def __init__(self):
+            self.ops = []
+            self.chat_event = None
+            self.skills_changed = None
+
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: None
+
+        def chat_op(self, op, payload=None):
+            self.ops.append((op, payload))
+
+        def on_chat_event(self, callback):
+            self.chat_event = callback
+
+        def on_skills_changed(self, callback):
+            self.skills_changed = callback
+
+    class DummyThread:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    service = FakeService()
+    store = ConversationStore(Path(tempfile.mkdtemp(prefix="gd_lazy_chat_")))
+    original_service = main.get_qt_service
+    original_store = main.ConversationStore
+    original_thread = main.threading.Thread
+    original_mainloop = tk.Tk.mainloop
+    original_config = main.load_app_config
+    original_hotkey = main.register_hotkey
+    try:
+        main.get_qt_service = lambda: service
+        main.ConversationStore = lambda: store
+        main.threading.Thread = DummyThread
+        main.register_hotkey = lambda *_args: True
+        main.load_app_config = lambda: dict(original_config(), wake_word_enabled=False)
+        tk.Tk.mainloop = lambda _self: None
+        main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en")
+
+        assert store.list_conversations("chat") == [], "startup must not save an empty conversation"
+        assert ("clear", None) in service.ops
+        assert any(op == "rows" and payload["current"] is None for op, payload in service.ops)
+
+        scheduled = []
+        main._active_root.after = lambda _delay, callback: scheduled.append(callback)
+
+        def run_pending():
+            while scheduled:
+                scheduled.pop(0)()
+
+        service.chat_event("sidebar_new", None)
+        run_pending()
+        assert store.list_conversations("chat") == [], "New Chat must open Home without creating a row"
+
+        service.chat_event("skills_open", None)
+        run_pending()
+        service.skills_changed(["skill-1"])
+        run_pending()
+        assert store.list_conversations("chat") == [], "selecting Skills on Home must stay unsaved"
+        assert service.ops[-1][0] == "skills"
+        assert service.ops[-1][1]["active"] == ["skill-1"]
+
+        service.chat_event("send", "First prompt")
+        run_pending()
+        conversations = store.list_conversations("chat")
+        assert len(conversations) == 1
+        assert conversations[0]["title"] == "First prompt"
+        assert conversations[0]["skills"] == ["skill-1"]
+        assert conversations[0]["messages"] == [{"role": "user", "content": "First prompt"}]
+
+        service.chat_event("sidebar_new", None)
+        run_pending()
+        assert len(store.list_conversations("chat")) == 1
+        service.chat_event("send", "Second prompt")
+        run_pending()
+        conversations = store.list_conversations("chat")
+        assert len(conversations) == 2
+        assert conversations[0]["title"] == "Second prompt"
+        assert conversations[0]["skills"] == ["skill-1"], "selected Skills must carry into the next chat"
+    finally:
+        main.get_qt_service = original_service
+        main.ConversationStore = original_store
+        main.threading.Thread = original_thread
+        main.register_hotkey = original_hotkey
+        main.load_app_config = original_config
+        tk.Tk.mainloop = original_mainloop
+        if main._active_root is not None:
+            main._active_root.destroy()
+            main._active_root = None
+    print("OK  New Chat stays on Home + first message creates a titled conversation with Skills")
+
+
 def test_service_module():
     import inspect
 
@@ -1002,6 +1103,7 @@ def run() -> None:
     test_skills_window()
     test_menu_descriptors()
     test_launch_chat_ui_smoke()
+    test_lazy_new_chat()
     test_service_module()
     print("Qt smoke checks passed")
 
