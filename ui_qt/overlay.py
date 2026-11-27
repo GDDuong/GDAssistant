@@ -193,6 +193,14 @@ class VoiceBubble(QWidget):
         super().show()
         _apply_no_activate_style(int(self.winId()))
 
+    def closeEvent(self, event) -> None:
+        self._timer.stop()
+        self._phase_anim.stop()
+        self._pop_anim.stop()
+        self._morph_anim.stop()
+        self._fade.stop()
+        super().closeEvent(event)
+
     def set_state(self, state: str, result_text: str = "") -> None:
         previous = self._state
         self._state = state
@@ -250,10 +258,16 @@ class VoiceBubble(QWidget):
 
     def _set_phase(self, value: float) -> None:
         self._phase = value
-        self.update()
+        try:
+            self.update()
+        except RuntimeError:
+            pass
 
     def _tick(self) -> None:
-        self.update()
+        try:
+            self.update()
+        except RuntimeError:
+            pass
 
     # -- wave amplitude choreography per state ---------------------------
 

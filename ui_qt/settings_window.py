@@ -14,7 +14,10 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
+    QColorDialog,
     QComboBox,
+    QFileDialog,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -24,13 +27,23 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSlider,
+    QSizePolicy,
+    QSpinBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from gd_core.code_settings import (
+    normalize_code_settings,
+    permission_mode_from_label,
+    permission_mode_label,
+    permission_mode_options,
+)
 from gd_core.translations import get_text
+from ui_tk.themes import ACCENT_PRESETS, is_hex_color
 
 RAIL_WIDTH = 168
 WINDOW_SIZE = (700, 440)
@@ -41,6 +54,7 @@ CATEGORIES = (
     "settings_tab_voice",
     "settings_tab_appearance",
     "settings_tab_personality",
+    "settings_tab_code",
 )
 
 
@@ -68,7 +82,7 @@ def build_stylesheet(palette: dict[str, str]) -> str:
     QListWidget::item {{ padding: 8px 12px; border-radius: 8px; }}
     QListWidget::item:hover {{ background: {palette["button"]}; }}
     QListWidget::item:selected {{ background: {palette["accent"]}; color: white; }}
-    QLineEdit, QPlainTextEdit, QComboBox {{
+    QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {{
         background: {palette["input"]};
         color: {palette["foreground"]};
         border: 1px solid {palette["border"]};
@@ -77,8 +91,9 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         selection-background-color: {palette["accent"]};
         selection-color: white;
     }}
-    QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{ border: 1px solid {palette["accent"]}; }}
-    QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled {{ color: {palette["muted"]}; }}
+    QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {palette["accent"]}; }}
+    QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: {palette["muted"]}; }}
+    QScrollArea {{ background: transparent; border: none; }}
     QComboBox::drop-down {{ border: none; width: 22px; }}
     QComboBox QLineEdit {{ background: transparent; border: none; padding: 0; }}
     QComboBox QAbstractItemView {{
@@ -207,6 +222,7 @@ class SettingsWindow(QWidget):
         self._stack.addWidget(self._page_voice())
         self._stack.addWidget(self._page_appearance())
         self._stack.addWidget(self._page_personality())
+        self._stack.addWidget(self._page_code())
         body.addWidget(self._stack, 1)
         outer.addLayout(body, 1)
 
@@ -251,6 +267,7 @@ class SettingsWindow(QWidget):
     def _section(self, layout: QVBoxLayout, key: str) -> None:
         label = QLabel(get_text(key, self._lang))
         label.setObjectName("sectionLabel")
+        label.setWordWrap(True)
         layout.addWidget(label)
 
     def _new_model_combo(self, current: object) -> QComboBox:
@@ -373,6 +390,27 @@ class SettingsWindow(QWidget):
         layout.addWidget(self._theme_light)
         layout.addSpacing(10)
 
+        self._section(layout, "accent_color")
+        accent_row = QHBoxLayout()
+        self._accent_combo = QComboBox()
+        self._accent_combo.setEditable(True)
+        self._accent_combo.addItem("")
+        self._accent_combo.addItems(ACCENT_PRESETS)
+        self._accent_combo.setCurrentText(str(self._values.get("accent_color") or ""))
+        self._accent_pick_button = QPushButton(get_text("accent_pick", self._lang))
+        self._accent_pick_button.clicked.connect(self._pick_accent)
+        accent_row.addWidget(self._accent_combo, 1)
+        accent_row.addWidget(self._accent_pick_button)
+        layout.addLayout(accent_row)
+        self._accent_error = QLabel("")
+        self._accent_error.setObjectName("error")
+        self._accent_error.hide()
+        layout.addWidget(self._accent_error)
+        self._accent_combo.currentTextChanged.connect(
+            lambda _text: self._accent_error.hide()
+        )
+        layout.addSpacing(10)
+
         self._section(layout, "language_label")
         self._lang_en = QRadioButton("English")
         self._lang_vi = QRadioButton("Tiếng Việt")
@@ -412,6 +450,15 @@ class SettingsWindow(QWidget):
         layout.addStretch(1)
         return page
 
+    def _pick_accent(self) -> None:
+        current = self._accent_combo.currentText().strip()
+        initial = QColor(current if is_hex_color(current) else self._palette["accent"])
+        color = QColorDialog.getColor(
+            initial, self, get_text("accent_pick", self._lang)
+        )
+        if color.isValid():
+            self._accent_combo.setCurrentText(color.name())
+
     def _page_personality(self) -> QWidget:
         page, layout = self._page()
         self._section(layout, "personality_label")
@@ -419,6 +466,149 @@ class SettingsWindow(QWidget):
         self._pers_edit.setPlainText(str(self._values.get("personality", "")))
         layout.addWidget(self._pers_edit, 1)
         return page
+
+    def _page_code(self) -> QWidget:
+        page, layout = self._page()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        form = QVBoxLayout(content)
+        form.setSpacing(6)
+        scroll.setWidget(content)
+        layout.addWidget(scroll)
+
+        self._code_values = normalize_code_settings(self._values.get("code_mode"))
+        self._section(form, "code_default_project")
+        project_row = QHBoxLayout()
+        self._code_default_project_edit = QLineEdit(
+            self._code_values["default_project_dir"]
+        )
+        self._code_default_project_browse = QPushButton(
+            get_text("code_browse", self._lang)
+        )
+        self._code_default_project_browse.clicked.connect(self._browse_code_project)
+        project_row.addWidget(self._code_default_project_edit, 1)
+        project_row.addWidget(self._code_default_project_browse)
+        form.addLayout(project_row)
+        form.addSpacing(8)
+
+        self._section(form, "code_permission_mode")
+        self._code_permission_combo = QComboBox()
+        self._code_permission_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._code_permission_combo.setMinimumContentsLength(0)
+        self._code_permission_combo.addItems(permission_mode_options(self._lang))
+        self._code_permission_combo.setCurrentText(
+            permission_mode_label(self._code_values["permission_mode"], self._lang)
+        )
+        form.addWidget(self._code_permission_combo)
+        form.addSpacing(8)
+
+        self._code_max_iterations_spin = QSpinBox()
+        self._code_command_timeout_spin = QSpinBox()
+        self._code_checkpoint_retention_spin = QSpinBox()
+        self._code_editor_font_size_spin = QSpinBox()
+        self._code_tab_size_spin = QSpinBox()
+        self._code_spins = {
+            "max_iterations": (self._code_max_iterations_spin, 1, 100),
+            "command_timeout": (self._code_command_timeout_spin, 5, 3600),
+            "checkpoint_retention": (self._code_checkpoint_retention_spin, 1, 200),
+            "editor_font_size": (self._code_editor_font_size_spin, 8, 24),
+            "tab_size": (self._code_tab_size_spin, 2, 8),
+        }
+        numeric_form = QFormLayout()
+        numeric_form.setSpacing(6)
+        numeric_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        for key, label_key in (
+            ("max_iterations", "code_max_iterations"),
+            ("command_timeout", "code_command_timeout"),
+            ("checkpoint_retention", "code_checkpoint_retention"),
+            ("editor_font_size", "code_editor_font"),
+            ("tab_size", "code_tab_size"),
+        ):
+            spin, minimum, maximum = self._code_spins[key]
+            spin.setRange(minimum, maximum)
+            spin.setValue(self._code_values[key])
+            label = QLabel(get_text(label_key, self._lang))
+            label.setWordWrap(True)
+            numeric_form.addRow(label, spin)
+        form.addLayout(numeric_form)
+        form.addSpacing(8)
+
+        self._code_auto_index = ToggleSwitch(
+            get_text("code_auto_index", self._lang), self._palette
+        )
+        self._code_auto_index.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self._code_auto_index.setChecked(self._code_values["auto_index"])
+        form.addWidget(self._code_auto_index)
+        self._code_allow_dependency_install = ToggleSwitch(
+            get_text("code_allow_dependencies", self._lang), self._palette
+        )
+        self._code_allow_dependency_install.setSizePolicy(
+            QSizePolicy.Ignored, QSizePolicy.Preferred
+        )
+        self._code_allow_dependency_install.setChecked(
+            self._code_values["allow_dependency_install"]
+        )
+        form.addWidget(self._code_allow_dependency_install)
+        form.addSpacing(8)
+
+        self._section(form, "code_ignored_dirs")
+        self._code_ignored_dirs_edit = QPlainTextEdit()
+        self._code_ignored_dirs_edit.setPlainText(
+            "\n".join(self._code_values["ignored_dirs"])
+        )
+        self._code_ignored_dirs_edit.setFixedHeight(58)
+        form.addWidget(self._code_ignored_dirs_edit)
+        form.addSpacing(8)
+
+        self._section(form, "code_approved_patterns")
+        self._code_approved_patterns_edit = QPlainTextEdit()
+        self._code_approved_patterns_edit.setPlainText(
+            "\n".join(self._code_values["approved_patterns"])
+        )
+        self._code_approved_patterns_edit.setFixedHeight(58)
+        form.addWidget(self._code_approved_patterns_edit)
+        form.addStretch(1)
+        return page
+
+    def _browse_code_project(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            get_text("code_select_workspace", self._lang),
+            self._code_default_project_edit.text().strip(),
+        )
+        if folder:
+            self._code_default_project_edit.setText(folder)
+
+    def _code_mode_payload(self) -> dict:
+        code_mode = dict(self._code_values)
+        code_mode.update({
+            "default_project_dir": self._code_default_project_edit.text().strip(),
+            "permission_mode": permission_mode_from_label(
+                self._code_permission_combo.currentText(), self._lang
+            ),
+            "max_iterations": self._code_max_iterations_spin.value(),
+            "command_timeout": self._code_command_timeout_spin.value(),
+            "checkpoint_retention": self._code_checkpoint_retention_spin.value(),
+            "editor_font_size": self._code_editor_font_size_spin.value(),
+            "tab_size": self._code_tab_size_spin.value(),
+            "auto_index": self._code_auto_index.isChecked(),
+            "allow_dependency_install": self._code_allow_dependency_install.isChecked(),
+            "ignored_dirs": [
+                line.strip()
+                for line in self._code_ignored_dirs_edit.toPlainText().splitlines()
+                if line.strip()
+            ],
+            "approved_patterns": [
+                line.strip()
+                for line in self._code_approved_patterns_edit.toPlainText().splitlines()
+                if line.strip()
+            ],
+        })
+        return normalize_code_settings(code_mode)
 
     # -- save ----------------------------------------------------------------
 
@@ -428,6 +618,12 @@ class SettingsWindow(QWidget):
             self._key_error.setText(get_text("err_empty_key", self._lang))
             self._key_error.show()
             self._key_edit.setFocus()
+            return
+        accent_color = self._accent_combo.currentText().strip()
+        if accent_color and not is_hex_color(accent_color):
+            self._accent_error.setText(get_text("accent_invalid", self._lang))
+            self._accent_error.show()
+            self._accent_combo.setFocus()
             return
         position = self._mic_combo.currentIndex()
         voice_device = self._mic_devices[position - 1][0] if position > 0 else None
@@ -444,6 +640,8 @@ class SettingsWindow(QWidget):
             "wake_phrase": self._wake_edit.text().strip(),
             "voice_orb_enabled": self._orb_check.isChecked(),
             "theme": "light" if self._theme_light.isChecked() else "dark",
+            "accent_color": accent_color,
+            "code_mode": self._code_mode_payload(),
             "language": "vi" if self._lang_vi.isChecked() else "en",
             "window_opacity": round(self._opacity_slider.value() / 100, 2),
             "maximize_opaque": self._maximize_opaque_check.isChecked(),

@@ -1,5 +1,5 @@
 """Qt UI service: run the Qt layer (voice orb, chat window, menu popups,
-settings window) beside the Tk application.
+settings and skills windows) beside the Tk application.
 
 Tk owns the main thread, so Qt gets its own daemon thread with a
 QApplication and event loop. Qt allows a single QApplication per process, so
@@ -13,9 +13,9 @@ The service is created lazily on first use, so text-only sessions never pay
 for a second UI toolkit (migration-safe: the legacy Tk app is untouched and
 keeps working if Qt is unavailable).
 
-Callbacks registered via on_expand/on_menu_trigger/on_settings_saved run on
-the Qt thread; the Tk side must hop back with root.after before touching Tk
-widgets (see _orb_raise_main_window in main.py).
+Callbacks registered via on_expand/on_menu_trigger/on_settings_saved/
+on_skills_changed run on the Qt thread; the Tk side must hop back with
+root.after before touching Tk widgets (see _orb_raise_main_window in main.py).
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ class _Bridge(QObject):
     hideDelayedRequested = Signal()
     menuRequested = Signal(list, dict)
     settingsRequested = Signal(dict, dict, str)
+    skillsRequested = Signal(dict, dict, str)
     chatRequested = Signal(str, object)
     noticeRequested = Signal(str, str, str)
     chatRaiseRequested = Signal()
@@ -64,10 +65,12 @@ class QtUiService:
         self._bridge = None
         self._menu = None  # keeps the posted PopupMenu alive until it hides
         self._settings_window = None
+        self._skills_window = None
         self._chat_window = None
         self._menu_trigger_cb = None
         self._menu_closed_cb = None
         self._settings_saved_cb = None
+        self._skills_changed_cb = None
         self._chat_event_cb = None
         self._thread = threading.Thread(target=self._run, name="gd-qt-service", daemon=True)
         self._thread.start()
@@ -89,6 +92,7 @@ class QtUiService:
         bridge.hideDelayedRequested.connect(self._schedule_hide)
         bridge.menuRequested.connect(self._apply_menu)
         bridge.settingsRequested.connect(self._apply_settings)
+        bridge.skillsRequested.connect(self._apply_skills)
         bridge.chatRequested.connect(self._apply_chat)
         bridge.noticeRequested.connect(self._apply_notice)
         bridge.chatRaiseRequested.connect(self._apply_chat_raise)
@@ -171,6 +175,35 @@ class QtUiService:
         window.show()
         window.raise_()
         window.activateWindow()
+
+    def _apply_skills(self, values: dict, palette: dict, lang: str) -> None:
+        from ui_qt.skills_window import SkillsWindow
+
+        if self._skills_window is not None:
+            self._skills_window.close()
+            self._skills_window.deleteLater()
+        window = SkillsWindow(
+            values.get("skills") or [],
+            values.get("active") or [],
+            lang,
+            palette,
+            parent=self._chat_window,
+        )
+        window.setAttribute(Qt.WA_DeleteOnClose)
+        window.skills_changed.connect(self._skills_changed)
+        window.destroyed.connect(lambda: self._forget_skills_window(window))
+        self._skills_window = window
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
+    def _skills_changed(self, active_ids: list) -> None:
+        if self._skills_changed_cb is not None:
+            self._skills_changed_cb(list(active_ids))
+
+    def _forget_skills_window(self, window) -> None:
+        if self._skills_window is window:
+            self._skills_window = None
 
     def _apply_wizard(self, payload: dict, completion: dict) -> None:
         # Runs on the Qt thread; the Tk side blocks on completion["event"].
@@ -274,6 +307,14 @@ class QtUiService:
         self._ensure_running()
         if self._bridge is not None:
             self._bridge.settingsRequested.emit(values, palette, lang)
+
+    def open_skills(self, values: dict, palette: dict, lang: str = "en") -> None:
+        self._ensure_running()
+        if self._bridge is not None:
+            self._bridge.skillsRequested.emit(values, palette, lang)
+
+    def on_skills_changed(self, callback) -> None:
+        self._skills_changed_cb = callback
 
     def run_wizard(self, payload: dict) -> dict | None:
         """First-boot wizard, modal on the Qt thread; blocks the caller until

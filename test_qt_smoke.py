@@ -38,6 +38,20 @@ VALUES = {
     "wake_phrase": "hey assistant",
     "voice_orb_enabled": True,
     "theme": "dark",
+    "accent_color": "#7c3aed",
+    "code_mode": {
+        "permission_mode": "supervised",
+        "max_iterations": 12,
+        "command_timeout": 90,
+        "checkpoint_retention": 8,
+        "editor_font_size": 12,
+        "tab_size": 2,
+        "auto_index": False,
+        "allow_dependency_install": False,
+        "ignored_dirs": ["build", "dist"],
+        "approved_patterns": ["pytest"],
+        "default_project_dir": tempfile.gettempdir(),
+    },
     "language": "en",
     "window_opacity": 0.8,
     "maximize_opaque": False,
@@ -65,7 +79,7 @@ def test_settings_render():
             path = Path(tempfile.gettempdir()) / f"gd_qt_settings_{theme_name}_{row}.png"
             assert window.grab().save(str(path))
         window.close()
-        print(f"OK  settings render {theme_name} (5 pages)")
+        print(f"OK  settings render {theme_name} ({len(CATEGORIES)} pages)")
 
 
 def test_menu_render():
@@ -167,6 +181,51 @@ def test_save_payload():
     print("OK  save payload round-trip")
 
 
+def test_chat_home_and_model():
+    from PySide6.QtCore import Qt
+    from ui_qt.chat_window import ChatWindow
+
+    app = QApplication.instance()
+    window = ChatWindow(get_theme("dark"), "vi")
+    events: list[tuple[str, object]] = []
+    window.event.connect(lambda op, payload: events.append((op, payload)))
+    window.apply_op("models", {
+        "models": ["gemini-3.5-flash-lite", "gemini-4-neon"],
+        "model": "gemini-3.5-flash-lite",
+    })
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    app.processEvents()
+
+    assert window._home
+    assert window._content_stack.currentWidget() is window.home_page
+    assert window.composer.parent() is window.home_page
+    assert not window.skills_button.isVisible()
+    assert not window.send_button.isVisible()
+    assert window.model_combo.currentText() == "gemini-3.5-flash-lite"
+    assert window.model_combo.count() == 2
+    assert all(window.model_combo.itemData(i) for i in range(window.model_combo.count()))
+    assert window.model_combo.currentData() == "gemini-3.5-flash-lite"
+
+    window.model_combo.setCurrentIndex(window.model_combo.findData("gemini-4-neon"))
+    assert events[-1] == ("model_changed", "gemini-4-neon"), events
+    window.settings_button.click()
+    assert events[-1] == ("settings_open", None), events
+
+    path = Path(tempfile.gettempdir()) / "gd_qt_home_vi.png"
+    assert window.grab().save(str(path))
+    window.apply_op("append", {"speaker": "You", "text": "Xin chào", "markdown": False})
+    assert not window._home
+    assert window.composer.parent() is window.chat_composer_slot
+    assert window.skills_button.isVisible() and window.send_button.isVisible()
+    window.apply_op("clear")
+    assert window._home
+    assert window.composer.parent() is window.home_page
+    assert window.transcript.toPlainText() == ""
+    window.close()
+    print(f"OK  Qt home + chat model picker + bottom-right settings ({path})")
+
+
 def test_chat_window_render():
     from ui_qt.chat_window import ChatWindow
 
@@ -202,7 +261,8 @@ def test_chat_window_render():
         text = window.transcript.toPlainText()
         assert "plain question" in text, text
         assert "streamed piece done" in text, text
-        assert "Heading" in text and "print('x')" in text, text
+        assert "Heading" in text and "print('x')" in text
+        assert "You:" not in text and "GD:" not in text, "messages should not show speaker labels"
 
         # A fenced block used to leak its background into the paragraph
         # separator and tint the next message (see _reset_tail_formats).
@@ -227,6 +287,88 @@ def test_chat_window_render():
         assert window.grab().save(str(path))
         window.close()
         print(f"OK  chat window render {theme_name} ({path})")
+
+
+def test_v06_settings_payload():
+    from gd_core.code_settings import permission_mode_label
+
+    window = SettingsWindow(dict(VALUES), get_theme("dark"), "en")
+    captured: list[dict] = []
+    window.saved.connect(captured.append)
+
+    window._accent_combo.setCurrentText("not-a-color")
+    window._save()
+    assert captured == [] and not window._accent_error.isHidden()
+
+    window._accent_combo.setCurrentText("#16a34a")
+    window._code_permission_combo.setCurrentText(permission_mode_label("advanced", "en"))
+    window._code_max_iterations_spin.setValue(33)
+    window._code_ignored_dirs_edit.setPlainText("build\n\nnode_modules")
+    window._save()
+    assert len(captured) == 1
+    payload = captured[0]
+    assert payload["accent_color"] == "#16a34a"
+    assert payload["code_mode"]["permission_mode"] == "advanced"
+    assert payload["code_mode"]["max_iterations"] == 33
+    assert payload["code_mode"]["ignored_dirs"] == ["build", "node_modules"]
+    assert payload["code_mode"]["auto_index"] is False
+    window.close()
+    print("OK  accent validation + Code Mode settings payload")
+
+
+def test_chat_skills_and_mentions():
+    from PySide6.QtGui import QColor, QTextCursor, QTextTable
+    from ui_qt.chat_window import ChatWindow
+
+    app = QApplication.instance()
+    window = ChatWindow(get_theme("dark"), "en")
+    events: list[tuple[str, object]] = []
+    window.event.connect(lambda op, payload: events.append((op, payload)))
+    window.apply_op("skills", {
+        "skills": [
+            {"id": "project:helper", "name": "helper", "description": "Inspect errors"},
+            {"id": "project:reviewer", "name": "reviewer", "description": "Review changes"},
+        ],
+        "active": ["project:helper"],
+    })
+    window.apply_op("append", {"speaker": "You", "text": "Use @helper now", "markdown": False})
+    window.apply_op("append", {"speaker": "GD", "text": "Use @reviewer now", "markdown": True})
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    window.input_box.setFocus()
+    app.processEvents()
+
+    assert "1" in window.skills_button.text()
+    window.apply_op("inputs", {"enabled": False})
+    assert not window.skills_button.isEnabled()
+    window.apply_op("inputs", {"enabled": True})
+    window.skills_button.click()
+    assert events[-1] == ("skills_open", None)
+
+    document = window.transcript.document()
+    tables = [frame for frame in document.rootFrame().childFrames() if isinstance(frame, QTextTable)]
+    assert len(tables) == 1, "user messages should render as one rounded bubble table"
+    assert tables[0].rows() == 3 and tables[0].columns() == 3
+    assert tables[0].cellAt(1, 1).format().background().color() == QColor(get_theme("dark")["button"])
+    for name in ("@helper", "@reviewer"):
+        position = window.transcript.toPlainText().index(name)
+        cursor = QTextCursor(document)
+        cursor.setPosition(position + 1)
+        assert cursor.charFormat().foreground().color() == QColor(get_theme("dark")["mention"])
+
+    window.input_box.hasFocus = lambda: True
+    window.input_box.setText("Use @hel")
+    app.processEvents()
+    assert window._skill_completer.popup().isVisible()
+    assert window._skill_completer.completionCount() == 1
+    window._skill_completer.activated.emit("helper")
+    assert window.input_box.text() == "Use @helper "
+
+    window.input_box.setText("mail@helper")
+    app.processEvents()
+    assert not window._skill_completer.popup().isVisible(), "mentions inside words must not trigger"
+    window.close()
+    print("OK  Qt @ autocomplete + skills event + blue mention formatting")
 
 
 def test_chat_rail_and_scroll():
@@ -572,6 +714,77 @@ def test_wizard():
     print("OK  wizard full walk (lang -> theme+opacity -> api -> mic -> persona) + cancel")
 
 
+def test_skills_window():
+    from PySide6.QtCore import Qt
+
+    from ui_qt.skills_window import SkillsWindow
+
+    app = QApplication.instance()
+    skills = [
+        {"id": "project:reviewer", "name": "reviewer", "description": "Review changes", "path": "C:/tmp/reviewer/SKILL.md"},
+        {"id": "user:helper", "name": "helper", "description": "Inspect errors", "path": "C:/tmp/helper/SKILL.md"},
+    ]
+    window = SkillsWindow(skills, ["project:reviewer"], "en", get_theme("dark"))
+    captured: list[list[str]] = []
+    window.skills_changed.connect(captured.append)
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    app.processEvents()
+
+    assert window.tree.topLevelItemCount() == 2
+    assert window.tree.topLevelItem(0).checkState(0) == Qt.Checked
+    assert window.tree.topLevelItem(1).checkState(0) == Qt.Unchecked
+    path = Path(tempfile.gettempdir()) / "gd_qt_skills.png"
+    assert window.grab().save(str(path))
+    window.tree.topLevelItem(0).setCheckState(0, Qt.Unchecked)
+    window.tree.topLevelItem(1).setCheckState(0, Qt.Checked)
+    window._save()
+    assert captured == [["user:helper"]], captured
+
+    cancelled = SkillsWindow(skills, [], "en", get_theme("dark"))
+    cancelled.skills_changed.connect(captured.append)
+    cancelled.reject()
+    assert captured == [["user:helper"]], "Cancel must not emit skill changes"
+
+    print(f"OK  Qt skills manager selection + cancel ({path})")
+
+
+def test_launch_chat_ui_smoke():
+    import tkinter as tk
+    import main
+
+    class FakeService:
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: None
+
+    class DummyThread:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    original_service = main.get_qt_service
+    original_hotkey = main.register_hotkey
+    original_thread = main.threading.Thread
+    original_mainloop = tk.Tk.mainloop
+    try:
+        main.get_qt_service = lambda: FakeService()
+        main.register_hotkey = lambda *_args: True
+        main.threading.Thread = DummyThread
+        tk.Tk.mainloop = lambda _self: None
+        main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en")
+    finally:
+        main.get_qt_service = original_service
+        main.register_hotkey = original_hotkey
+        main.threading.Thread = original_thread
+        tk.Tk.mainloop = original_mainloop
+        if main._active_root is not None:
+            main._active_root.destroy()
+            main._active_root = None
+    print("OK  Qt chat launch wiring (Skills callback regression)")
+
+
 def test_service_module():
     import inspect
 
@@ -580,6 +793,7 @@ def test_service_module():
     for method in (
         "show_menu", "open_settings", "on_menu_trigger", "on_menu_closed", "on_settings_saved",
         "open_chat_window", "chat_op", "chat_raise", "on_chat_event", "notice",
+        "open_skills", "on_skills_changed",
     ):
         assert callable(getattr(QtUiService, method)), method
     # Closing the settings window used to quit the Qt loop (QApplication's
@@ -597,14 +811,19 @@ def run() -> None:
     test_menu_render()
     test_menu_dismiss_click()
     test_save_payload()
+    test_v06_settings_payload()
+    test_chat_home_and_model()
     test_chat_window_render()
+    test_chat_skills_and_mentions()
     test_chat_rail_and_scroll()
     test_chat_motion_tracking()
     test_opacity_and_maximize()
     test_toggle_switch()
     test_wizard()
     test_orb_motion()
+    test_skills_window()
     test_menu_descriptors()
+    test_launch_chat_ui_smoke()
     test_service_module()
     print("Qt smoke checks passed")
 

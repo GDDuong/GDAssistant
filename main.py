@@ -18,9 +18,10 @@ import time
 
 from gd_core.attachments import display_summary, load_binary_parts, prepare_message
 from gd_core.conversations import ConversationStore
+from gd_core.skills import SkillManager
 from gd_core.translations import get_text
 from ui_tk.mdrender import strip_markdown
-from ui_tk.themes import get_theme
+from ui_tk.themes import get_theme, is_hex_color
 from ui_tk.tray import TrayDaemon
 
 from gd_core.local_tools import (
@@ -73,14 +74,17 @@ DEFAULT_LANGUAGE = "en"
 DEFAULT_PERSONALITY = ""
 DEFAULT_THEME = "light"
 COMMON_GEMINI_MODELS = (
+    "gemini-4-hydrogen",
+    "gemini-4-argon",
+    "gemini-4-neon",
+    "gemini-4-carbon",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-3.1-pro-preview",
-    "gemini-2.5-flash",
+    "gemini-3-flash-preview",
     "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
 )
 
 def get_system_instruction(personality: str) -> str:
@@ -461,12 +465,22 @@ def log_debug(message: str) -> None:
     if DEBUG_CONSOLE:
         print(message, flush=True)
 
+def _read_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
 def load_app_config() -> dict[str, Any]:
+    from gd_core.code_settings import normalize_code_settings
+
     config = {
         "model": DEFAULT_MODEL,
         "code_model": DEFAULT_CODE_MODEL,
         "share_chat_code_model": True,
         "theme": DEFAULT_THEME,
+        "accent_color": "",
         "hotkey": DEFAULT_HOTKEY,
         "hotkey_voice": DEFAULT_VOICE_HOTKEY,
         "hotkey_code": DEFAULT_CODE_HOTKEY,
@@ -480,21 +494,14 @@ def load_app_config() -> dict[str, Any]:
         "maximize_opaque": True,
         "personality": DEFAULT_PERSONALITY
     }
-    if CONFIG_PATH.exists():
-        try:
-            with CONFIG_PATH.open(encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    config.update(data)
-        except Exception:
-            pass
+    config.update(_read_json_dict(CONFIG_PATH))
+    config["code_mode"] = normalize_code_settings(config.get("code_mode"))
     return config
 
 def save_app_config(config_data: dict[str, Any]) -> None:
     current = load_app_config()
     current.update(config_data)
-    with CONFIG_PATH.open("w", encoding="utf-8") as f:
-        json.dump(current, f, indent=4)
+    CONFIG_PATH.write_text(json.dumps(current, indent=4), encoding="utf-8")
 
 
 _qt_service = None
@@ -614,28 +621,13 @@ def get_api_key() -> str:
     environment_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if environment_key:
         return environment_key
-    if API_CONFIG_PATH.exists():
-        try:
-            with API_CONFIG_PATH.open(encoding="utf-8") as config_file:
-                config = json.load(config_file)
-                if isinstance(config, dict):
-                    key = config.get("gemini_api_key", "")
-                    return key.strip() if isinstance(key, str) else ""
-        except Exception:
-            pass
-    return ""
+    key = _read_json_dict(API_CONFIG_PATH).get("gemini_api_key", "")
+    return key.strip() if isinstance(key, str) else ""
 
 def save_api_key(api_key: str) -> None:
-    config_data = {}
-    if API_CONFIG_PATH.exists():
-        try:
-            with API_CONFIG_PATH.open(encoding="utf-8") as f:
-                config_data = json.load(f)
-        except Exception:
-            pass
+    config_data = _read_json_dict(API_CONFIG_PATH)
     config_data["gemini_api_key"] = api_key.strip()
-    with API_CONFIG_PATH.open("w", encoding="utf-8") as f:
-        json.dump(config_data, f, indent=4)
+    API_CONFIG_PATH.write_text(json.dumps(config_data, indent=4), encoding="utf-8")
 
 def apply_combobox_style(window_root: Any, palette: dict[str, str]) -> None:
     """Style editable Combobox controls and their popup lists on Windows."""
@@ -1052,6 +1044,7 @@ class AssistantSession:
         model: str = DEFAULT_MODEL,
         personality: str = "",
         seed_messages: list[dict[str, str]] | None = None,
+        skills: list[str] | None = None,
     ) -> None:
         from google.genai import types
         saved_memory = load_memory()
@@ -1062,8 +1055,11 @@ class AssistantSession:
         self.client = client
         self.model = model
         self.types = types
+        self.skill_manager = SkillManager()
+        self.skills = list(skills or [])
+        self.base_system_instruction = get_system_instruction(personality) + memory_prompt
         self.config = types.GenerateContentConfig(
-            system_instruction=get_system_instruction(personality) + memory_prompt,
+            system_instruction=self.base_system_instruction + self.skill_manager.render_active(self.skills),
             tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
@@ -1075,9 +1071,22 @@ class AssistantSession:
             for message in (seed_messages or [])
         ]
 
+    def set_skills(self, skills: list[str]) -> None:
+        self.skills = list(skills)
+        self.config.system_instruction = self.base_system_instruction + self.skill_manager.render_active(self.skills)
+
+    def _mention_block(self, message: str) -> str:
+        mentioned = [skill_id for skill_id in self.skill_manager.mentions(message) if skill_id not in self.skills]
+        return self.skill_manager.render_active(mentioned)
+
     def ask(self, message: str) -> str:
         self.history.append(self.types.Content(role="user", parts=[self.types.Part(text=message)]))
-        return send_message_with_tools(self.client, self.model, self.config, self.history)
+        original = self.config.system_instruction
+        self.config.system_instruction = original + self._mention_block(message)
+        try:
+            return send_message_with_tools(self.client, self.model, self.config, self.history)
+        finally:
+            self.config.system_instruction = original
 
     def ask_stream(
         self,
@@ -1088,14 +1097,19 @@ class AssistantSession:
     ) -> str:
         parts = [self.types.Part(text=message), *(extra_parts or [])]
         self.history.append(self.types.Content(role="user", parts=parts))
-        return send_message_with_tools(
-            self.client,
-            self.model,
-            self.config,
-            self.history,
-            on_text=on_text,
-            stop_event=stop_event,
-        )
+        original = self.config.system_instruction
+        self.config.system_instruction = original + self._mention_block(message)
+        try:
+            return send_message_with_tools(
+                self.client,
+                self.model,
+                self.config,
+                self.history,
+                on_text=on_text,
+                stop_event=stop_event,
+            )
+        finally:
+            self.config.system_instruction = original
 
 def chat_loop(client: Any, model: str, personality: str = "") -> None:
     session = AssistantSession(client, model, personality)
@@ -1166,7 +1180,7 @@ def launch_chat_ui(
 
     session = AssistantSession(client, model, personality)
     voice_app: Any = None
-    colors = get_theme(theme)
+    colors = get_theme(theme, load_app_config().get("accent_color"))
 
     def warm_voice_model() -> None:
         """Preload optional speech components without delaying the interface."""
@@ -1230,11 +1244,14 @@ def launch_chat_ui(
         new_voice_device = values.get("voice_device")
         new_opacity = max(0.4, min(1.0, float(values.get("window_opacity", 0.93) or 0.93)))
         new_maximize_opaque = bool(values.get("maximize_opaque", True))
+        accent_color = str(values.get("accent_color") or "").strip()
         save_app_config({
             "model": new_chat_model,
             "code_model": str(values.get("code_model") or "").strip() or DEFAULT_CODE_MODEL,
             "share_chat_code_model": bool(values.get("share_chat_code_model", True)),
             "theme": values.get("theme") or DEFAULT_THEME,
+            "accent_color": accent_color,
+            "code_mode": values.get("code_mode") or {},
             "hotkey": new_hotkeys["open"],
             "hotkey_voice": new_hotkeys["voice"],
             "hotkey_code": new_hotkeys["code"],
@@ -1266,9 +1283,14 @@ def launch_chat_ui(
         session = AssistantSession(
             client, model, personality,
             seed_messages=(current_conv or {}).get("messages"),
+            skills=(current_conv or {}).get("skills") or [],
         )
+        service.chat_op("models", {
+            "models": list(COMMON_GEMINI_MODELS),
+            "model": model,
+        })
         theme = values.get("theme") or DEFAULT_THEME
-        apply_chat_theme(theme)
+        apply_chat_theme(theme, accent_color)
         code_was_visible = code_panel is not None and bool(code_panel.winfo_manager())
         if code_panel is not None:
             code_panel.destroy()
@@ -1302,6 +1324,8 @@ def launch_chat_ui(
             "wake_phrase": cfg.get("wake_phrase", DEFAULT_WAKE_PHRASE),
             "voice_orb_enabled": bool(cfg.get("voice_orb_enabled", True)),
             "theme": cfg.get("theme", DEFAULT_THEME),
+            "accent_color": cfg.get("accent_color", ""),
+            "code_mode": cfg.get("code_mode") or {},
             "language": cfg.get("language", "en"),
             "window_opacity": cfg.get("window_opacity", 0.93),
             "maximize_opaque": bool(cfg.get("maximize_opaque", True)),
@@ -1312,6 +1336,10 @@ def launch_chat_ui(
         # Runs on the Tk thread (scheduled by open_qt_settings via root.after).
         if not str(values.get("api_key") or "").strip():
             service.notice("Error", get_text("err_empty_key", lang), "error")
+            return
+        accent_color = str(values.get("accent_color") or "").strip()
+        if accent_color and not is_hex_color(accent_color):
+            service.notice(get_text("settings_title", lang), get_text("accent_invalid", lang), "error")
             return
         failed_actions = apply_settings(values)
         if failed_actions:
@@ -1341,7 +1369,7 @@ def launch_chat_ui(
         if not open_qt_settings():
             log_debug("[QT] settings unavailable")
 
-    file_menu.add_command(label=get_text("menu_settings", lang), command=open_settings_dialog)
+    file_menu.add_command(label=get_text("skills_title", lang), command=lambda: open_skills_dialog())
     file_menu.add_separator()
     file_menu.add_command(label=get_text("menu_exit", lang), command=lambda: os._exit(0))
 
@@ -1377,7 +1405,8 @@ def launch_chat_ui(
         nonlocal current_conv, session
         current_conv = conv
         session = AssistantSession(
-            client, model, personality, seed_messages=conv.get("messages") or []
+            client, model, personality, seed_messages=conv.get("messages") or [],
+            skills=[str(item) for item in conv.get("skills") or []],
         )
         service.chat_op("clear")
         for message in conv.get("messages") or []:
@@ -1387,6 +1416,7 @@ def launch_chat_ui(
             else:
                 add_markdown_message("GD", content)
         push_sidebar_rows()
+        push_skills()
 
     def start_new_chat() -> None:
         conv = store.create_conversation("chat", title=get_text("sidebar_new_chat", lang))
@@ -1529,6 +1559,34 @@ def launch_chat_ui(
     status = _StatusProxy()
     inputs_enabled = True
 
+    def skill_payload() -> dict[str, Any]:
+        return {
+            "skills": [
+                {"id": skill.id, "name": skill.name, "description": skill.description, "path": str(skill.path)}
+                for skill in session.skill_manager.discover()
+            ],
+            "active": list((current_conv or {}).get("skills") or []),
+        }
+
+    def push_skills() -> None:
+        service.chat_op("skills", skill_payload())
+
+    def apply_skill_selection(active_ids: list[str]) -> None:
+        if current_conv:
+            current_conv["skills"] = list(active_ids)
+            store.save_conversation(current_conv)
+        session.set_skills(active_ids)
+        push_skills()
+
+    def open_skills_dialog() -> None:
+        try:
+            service.on_skills_changed(
+                lambda active_ids: root.after(0, lambda: apply_skill_selection(list(active_ids)))
+            )
+            service.open_skills(skill_payload(), colors, lang)
+        except Exception as error:
+            log_debug(f"[QT] skills window failed: {error}")
+
     def add_message(speaker: str, text: str) -> None:
         service.chat_op("append", {"speaker": speaker, "text": text, "markdown": False})
 
@@ -1569,11 +1627,11 @@ def launch_chat_ui(
             active_stop_event.set()
         status.set(get_text("status_stopping", lang))
 
-    def apply_chat_theme(theme_name: str) -> None:
+    def apply_chat_theme(theme_name: str, accent_color: str | None = None) -> None:
         """Apply the selected shared appearance to the Qt chat window and to
         the Tk widgets that remain (the Code Mode host and its menu bar)."""
         nonlocal colors
-        colors = get_theme(theme_name)
+        colors = get_theme(theme_name, accent_color)
         root.configure(bg=colors["background"])
         mode_bar.configure(bg=colors["panel"])
         for button in (file_button, mode_button):
@@ -1782,16 +1840,20 @@ def launch_chat_ui(
 
             current_config = load_app_config()
             code_model = get_code_model(current_config, model)
+            code_settings = current_config.get("code_mode") or {}
             code_panel = CodeAgentPanel(
                 root,
                 client,
                 model=code_model,
-                start_dir=os.getcwd(),
                 theme=theme,
                 debug=DEBUG_CONSOLE,
                 lang=lang,
                 conversation_id=conversation_id,
+                settings=code_settings,
+                accent_color=current_config.get("accent_color"),
+                on_settings_change=lambda updated: save_app_config({"code_mode": updated}),
             )
+            code_panel.bind("<<CodeSettings>>", lambda _e: open_settings_dialog())
         elif conversation_id:
             code_panel.load_conversation(conversation_id)
         root.deiconify()
@@ -1858,7 +1920,7 @@ def launch_chat_ui(
 
     def handle_chat_event(op: str, payload: Any) -> None:
         """Dispatch a gesture from the Qt chat window (always on the Tk thread)."""
-        nonlocal sidebar_archived
+        nonlocal sidebar_archived, model, session, code_panel
         if op == "send":
             submit_message(str(payload or ""))
         elif op == "stop":
@@ -1875,6 +1937,23 @@ def launch_chat_ui(
             data = payload or {}
             kind = str(data.get("kind") or "file")
             show_dropdown(file_menu if kind == "file" else mode_menu, data.get("rects") or {})
+        elif op == "skills_open":
+            open_skills_dialog()
+        elif op == "settings_open":
+            open_settings_dialog()
+        elif op == "model_changed":
+            new_model = str(payload or "").strip() or DEFAULT_MODEL
+            if new_model != model:
+                model = new_model
+                save_app_config({"model": model})
+                session = AssistantSession(
+                    client, model, personality,
+                    seed_messages=(current_conv or {}).get("messages"),
+                    skills=(current_conv or {}).get("skills") or [],
+                )
+                if code_panel is not None:
+                    code_panel.destroy()
+                    code_panel = None
         elif op == "close":
             log_debug("[CHAT] Window hidden; app stays alive in the tray")
         elif op == "sidebar_open":
@@ -1921,13 +2000,14 @@ def launch_chat_ui(
         "header": get_text("mode_chat", lang),
         "opacity": float(window_cfg.get("window_opacity") or 0.93),
         "maximize_opaque": bool(window_cfg.get("maximize_opaque", True)),
+        "models": list(COMMON_GEMINI_MODELS),
+        "model": model,
     })
     recent_chats = store.list_conversations("chat")
     if recent_chats:
         apply_chat_conversation(recent_chats[0])
     else:
         start_new_chat()
-        add_message("GD", f"{get_text('welcome_msg', lang)} (Model: {model})")
     service.chat_op("show")
     service.chat_op("focus_input")
     root.mainloop()
@@ -1945,7 +2025,7 @@ def friendly_error(error: Exception) -> str:
     return "Gemini could not complete that request. Please try again."
 
 def cleanup_temp_files() -> None:
-    app_dir = os.path.join(os.getenv("APPDATA", os.path.expanduser("~")), "GD Assistant")
+    app_dir = str(get_app_dir())
     screenshot_path = os.path.join(app_dir, "current_screen.png")
     if os.path.exists(screenshot_path):
         try: os.remove(screenshot_path)
@@ -1986,7 +2066,7 @@ def main() -> int:
     parser.add_argument("--voice", action="store_true", help="start in terminal voice-only mode")
     parser.add_argument("--firstboot", action="store_true", help="force the first-time setup wizard to run")
     parser.add_argument("--code", action="store_true", help="start in Claude Code-style interactive programming mode")
-    parser.add_argument("--workspace", type=str, default=".", help="initial workspace folder for code mode")
+    parser.add_argument("--workspace", type=str, default=None, help="initial workspace folder for code mode")
     parser.add_argument("--gui", action="store_true", help="launch graphical interface (can be combined with --code)")
     parser.add_argument("--codegui", action="store_true", help="direct shortcut to launch Coding Agent GUI")
     parser.add_argument("--model", type=str, default=None, help="override the Gemini model name")
@@ -2100,6 +2180,8 @@ def main() -> int:
                 theme=theme,
                 debug=DEBUG_CONSOLE,
                 lang=lang,
+                settings=app_config.get("code_mode"),
+                accent_color=app_config.get("accent_color"),
             )
             return 0
         else:
@@ -2110,6 +2192,7 @@ def main() -> int:
                 start_dir=arguments.workspace,
                 debug=DEBUG_CONSOLE,
                 lang=lang,
+                settings=app_config.get("code_mode"),
             )
             return 0
 

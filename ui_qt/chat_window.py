@@ -19,27 +19,37 @@ the inserted blocks to theme fenced code (``nonBreakableLines()``) and links.
 
 from __future__ import annotations
 
+import re
+from html import escape
+
 from PySide6.QtCore import (
     QEvent,
     QEasingCurve,
     QPoint,
+    QRect,
     Qt,
+    QStringListModel,
     Signal,
 )
 from PySide6.QtGui import (
     QColor,
     QFont,
     QPainter,
+    QPainterPath,
     QPixmap,
+    QRadialGradient,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
     QTextDocumentFragment,
+    QTextTable,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
+    QCompleter,
     QFileDialog,
     QHBoxLayout,
     QInputDialog,
@@ -51,6 +61,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizeGrip,
     QSizePolicy,
+    QStackedWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -79,6 +90,8 @@ SIDEBAR_W = 216
 RAIL_W = 24
 CHIP_MAX_CHARS = 26
 MAX_VISIBLE_CHIPS = 5
+MENTION_RE = re.compile(r"(?<!\w)@[A-Za-z0-9][A-Za-z0-9_.-]*")
+SKILL_TOKEN_RE = re.compile(r"(?<!\S)@([A-Za-z0-9_.-]*)$")
 
 
 def _rgba(color: QColor, alpha: int) -> str:
@@ -173,6 +186,56 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         color: {palette["foreground"]};
         font-size: 10pt;
     }}
+    QWidget#homePage, QWidget#chatPage {{ background: transparent; }}
+    QLabel#homeHeading {{
+        color: {palette["foreground"]};
+        font-size: 22pt;
+        font-weight: 500;
+    }}
+    QWidget#composer {{
+        background: {_rgba(panel, 215)};
+        border: 1px solid {palette["border"]};
+        border-radius: 18px;
+    }}
+    QWidget#composer QLineEdit#chatInput {{
+        background: transparent;
+        border: none;
+        border-radius: 0px;
+        padding: 9px 4px;
+    }}
+    QWidget#composer QLineEdit#chatInput:focus {{ border: none; }}
+    QComboBox#modelCombo {{
+        background: transparent;
+        color: {palette["muted"]};
+        border: none;
+        border-radius: 8px;
+        padding: 5px 22px 5px 6px;
+        min-width: 112px;
+        font-size: 9pt;
+    }}
+    QComboBox#modelCombo:hover {{ background: {_rgba(foreground, 18)}; }}
+    QComboBox#modelCombo::drop-down {{ border: none; width: 18px; }}
+    QComboBox#modelCombo QAbstractItemView {{
+        background: {panel.name()};
+        color: {palette["foreground"]};
+        border: 1px solid {palette["border"]};
+        selection-background-color: {palette["accent"]};
+        selection-color: white;
+        padding: 4px;
+        outline: none;
+    }}
+    QPushButton#settingsButton {{
+        background: transparent;
+        color: {palette["muted"]};
+        border: none;
+        border-radius: 8px;
+        padding: 5px 9px;
+        font-size: 9pt;
+    }}
+    QPushButton#settingsButton:hover {{
+        background: {_rgba(foreground, 20)};
+        color: {palette["foreground"]};
+    }}
     QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
     QScrollBar::handle:vertical {{ background: {_rgba(foreground, 60)}; border-radius: 4px; min-height: 30px; }}
     QScrollBar::handle:vertical:hover {{ background: {_rgba(foreground, 96)}; }}
@@ -213,6 +276,22 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     }}
     QLineEdit#chatInput:focus {{ border: 1px solid {palette["accent"]}; }}
     QLineEdit#chatInput:disabled {{ color: {palette["muted"]}; }}
+    QPushButton#skillsButton {{
+        background: {_rgba(QColor(palette["button"]), 205)};
+        color: {palette["foreground"]};
+        border: 1px solid {palette["border"]};
+        border-radius: 10px;
+        padding: 6px 8px;
+        min-width: 58px;
+        font-size: 9pt;
+    }}
+    QPushButton#skillsButton:hover {{ background: {_rgba(QColor(palette["button_active"]), 225)}; }}
+    QPushButton#skillsButton[active="true"] {{
+        background: {_rgba(accent, 210)};
+        border-color: {palette["accent"]};
+        color: white;
+    }}
+    QPushButton#skillsButton[active="true"]:hover {{ background: {palette["accent_active"]}; }}
     QPushButton#attachButton {{
         background: {_rgba(QColor(palette["button"]), 205)};
         color: {palette["foreground"]};
@@ -247,6 +326,19 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     }}
     QPushButton#micButton:hover {{ background: {_rgba(QColor(palette["button_active"]), 225)}; }}
     QPushButton#micButton:disabled {{ color: {palette["muted"]}; }}
+    QListView#skillPopup {{
+        background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+            stop:0 {panel.lighter(106).name()}, stop:1 {panel.darker(104).name()});
+        color: {palette["foreground"]};
+        border: 1px solid {palette["border"]};
+        border-radius: 9px;
+        padding: 3px;
+        outline: none;
+        font-size: 9pt;
+    }}
+    QListView#skillPopup::item {{ padding: 6px 9px; border-radius: 6px; }}
+    QListView#skillPopup::item:hover {{ background: {_rgba(foreground, 22)}; }}
+    QListView#skillPopup::item:selected {{ background: {palette["accent"]}; color: white; }}
     QLabel#statusLabel {{ color: {palette["muted"]}; font-size: 9pt; }}
     """
 
@@ -577,6 +669,39 @@ class ChatSidebar(QWidget):
             self.convertRequested.emit(conv_id, directory)
 
 
+class SkillCompleter(QCompleter):
+    """Native completion popup with token-level keyboard acceptance."""
+
+    def eventFilter(self, watched, event) -> bool:
+        if (watched is self.widget() and event.type() == QEvent.KeyPress
+                and self.popup().isVisible()):
+            key = event.key()
+            if key in (Qt.Key_Up, Qt.Key_Down):
+                popup = self.popup()
+                model = self.completionModel()
+                current = self.popup().currentIndex()
+                row = current.row() if current.isValid() else 0
+                row = (row + (1 if key == Qt.Key_Down else -1)) % model.rowCount()
+                index = model.index(row, 0)
+                popup.setCurrentIndex(index)
+                popup.scrollTo(index)
+                return True
+            if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab):
+                if key == Qt.Key_Tab and event.modifiers() & Qt.ShiftModifier:
+                    return False
+                index = self.popup().currentIndex()
+                if not index.isValid():
+                    model = self.completionModel()
+                    index = model.index(0, 0) if model.rowCount() else index
+                if index.isValid():
+                    self.activated.emit(str(index.data()))
+                return True
+            if key == Qt.Key_Escape:
+                self.popup().hide()
+                return True
+        return super().eventFilter(watched, event)
+
+
 class ChatWindow(QWidget):
     """Glass chat window. Ops in via apply_op, user intents out via event."""
 
@@ -602,6 +727,11 @@ class ChatWindow(QWidget):
         self._glass: QPixmap | None = None
         self._glass_key: tuple | None = None
         self._chip_widgets: list[QWidget] = []
+        self._skills: list[dict[str, str]] = []
+        self._active_skill_ids: set[str] = set()
+        self._skill_token: tuple[int, int] | None = None
+        self._home = True
+        self._loading_models = False
         self._opacity = max(0.4, min(1.0, float(opacity or 1.0)))
         self._maximize_opaque = bool(maximize_opaque)
         self._maximized = False
@@ -666,11 +796,34 @@ class ChatWindow(QWidget):
 
         right_column = QVBoxLayout()
         right_column.setSpacing(8)
+        self._content_stack = QStackedWidget()
+        self._content_stack.setObjectName("contentStack")
 
+        self.home_page = QWidget()
+        self.home_page.setObjectName("homePage")
+        home_layout = QVBoxLayout(self.home_page)
+        home_layout.setContentsMargins(28, 18, 28, 18)
+        home_layout.setSpacing(0)
+        home_layout.addStretch(1)
+        self.home_heading = QLabel(get_text("home_heading", self._lang))
+        self.home_heading.setObjectName("homeHeading")
+        self.home_heading.setAlignment(Qt.AlignCenter)
+        home_layout.addWidget(self.home_heading)
+        home_layout.addSpacing(26)
+        self.composer = self._build_composer()
+        self.home_layout = home_layout
+        home_layout.addWidget(self.composer, 0, Qt.AlignHCenter)
+        home_layout.addStretch(1)
+
+        self.chat_page = QWidget()
+        self.chat_page.setObjectName("chatPage")
+        chat_layout = QVBoxLayout(self.chat_page)
+        chat_layout.setContentsMargins(0, 0, 0, 0)
+        chat_layout.setSpacing(8)
         self.transcript = QTextBrowser()
         self.transcript.setObjectName("transcript")
         self.transcript.setOpenExternalLinks(True)
-        right_column.addWidget(self.transcript, 1)
+        chat_layout.addWidget(self.transcript, 1)
         # Re-wraps from resizing or the sidebar collapsing change the scroll
         # range; track whether the view sits at the bottom so the range
         # handler can keep it pinned there (the "chat jumps up" bug).
@@ -678,6 +831,44 @@ class ChatWindow(QWidget):
         scrollbar = self.transcript.verticalScrollBar()
         scrollbar.valueChanged.connect(self._track_bottom)
         scrollbar.rangeChanged.connect(self._stick_bottom)
+        self.chat_composer_slot = QWidget()
+        self.chat_composer_layout = QVBoxLayout(self.chat_composer_slot)
+        self.chat_composer_layout.setContentsMargins(0, 0, 0, 0)
+        chat_layout.addWidget(self.chat_composer_slot)
+
+        self._content_stack.addWidget(self.home_page)
+        self._content_stack.addWidget(self.chat_page)
+        right_column.addWidget(self._content_stack, 1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(4)
+        self._status_label = QLabel(get_text("status_ready", self._lang))
+        self._status_label.setObjectName("statusLabel")
+        self.settings_button = QPushButton(get_text("menu_settings", self._lang))
+        self.settings_button.setObjectName("settingsButton")
+        self.settings_button.setToolTip(get_text("menu_settings", self._lang))
+        self.settings_button.clicked.connect(
+            lambda _checked=False: self.event.emit("settings_open", None)
+        )
+        grip = QSizeGrip(self)
+        grip.setFixedSize(16, 16)
+        footer.addWidget(self._status_label)
+        footer.addStretch(1)
+        footer.addWidget(self.settings_button)
+        footer.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
+        right_column.addLayout(footer)
+
+        body.addLayout(right_column, 1)
+        root_layout.addLayout(body, 1)
+        self._show_home()
+
+    def _build_composer(self) -> QWidget:
+        composer = QWidget()
+        composer.setObjectName("composer")
+        layout = QVBoxLayout(composer)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
 
         self._chips_row = QWidget()
         self._chips_row.setObjectName("chipsRow")
@@ -685,17 +876,28 @@ class ChatWindow(QWidget):
         self._chips_layout.setContentsMargins(2, 0, 2, 0)
         self._chips_layout.setSpacing(6)
         self._chips_row.hide()
-        right_column.addWidget(self._chips_row)
+        layout.addWidget(self._chips_row)
 
         input_row = QHBoxLayout()
-        input_row.setSpacing(8)
+        input_row.setSpacing(6)
         self.attach_button = QPushButton("+")
         self.attach_button.setObjectName("attachButton")
         self.attach_button.setToolTip(get_text("attach_files_title", self._lang))
         self.attach_button.clicked.connect(lambda _checked=False: self._pick_attachments())
         self.input_box = QLineEdit()
         self.input_box.setObjectName("chatInput")
+        self.input_box.setPlaceholderText(get_text("home_input_placeholder", self._lang))
         self.input_box.returnPressed.connect(self._handle_send)
+        self._build_skill_completer()
+        self.model_combo = QComboBox()
+        self.model_combo.setObjectName("modelCombo")
+        self.model_combo.setToolTip(get_text("chat_model_label", self._lang))
+        self.model_combo.currentIndexChanged.connect(self._model_selected)
+        self.skills_button = QPushButton(get_text("skills_title", self._lang))
+        self.skills_button.setObjectName("skillsButton")
+        self.skills_button.clicked.connect(
+            lambda _checked=False: self.event.emit("skills_open", None)
+        )
         self.send_button = QPushButton(get_text("btn_send", self._lang))
         self.send_button.setObjectName("sendButton")
         self.send_button.clicked.connect(lambda _checked=False: self._handle_send())
@@ -704,21 +906,157 @@ class ChatWindow(QWidget):
         self.mic_button.clicked.connect(lambda _checked=False: self.event.emit("mic", None))
         input_row.addWidget(self.attach_button)
         input_row.addWidget(self.input_box, 1)
+        input_row.addWidget(self.model_combo)
+        input_row.addWidget(self.skills_button)
         input_row.addWidget(self.send_button)
         input_row.addWidget(self.mic_button)
-        right_column.addLayout(input_row)
+        layout.addLayout(input_row)
+        return composer
 
-        status_row = QHBoxLayout()
-        self._status_label = QLabel(get_text("status_ready", self._lang))
-        self._status_label.setObjectName("statusLabel")
-        grip = QSizeGrip(self)
-        grip.setFixedSize(16, 16)
-        status_row.addWidget(self._status_label, 1)
-        status_row.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
-        right_column.addLayout(status_row)
+    def _show_home(self) -> None:
+        self._home = True
+        self._hide_skill_completer()
+        if self.composer.parent() is not self.home_page:
+            self.chat_composer_layout.removeWidget(self.composer)
+            self.home_layout.addWidget(self.composer, 0, Qt.AlignHCenter)
+        self._content_stack.setCurrentWidget(self.home_page)
+        self.composer.setMaximumWidth(720)
+        self.skills_button.hide()
+        self.send_button.hide()
+        self._status_label.hide()
+        self.update()
 
-        body.addLayout(right_column, 1)
-        root_layout.addLayout(body, 1)
+    def _show_chat(self) -> None:
+        if not self._home:
+            return
+        self._home = False
+        if self.composer.parent() is not self.chat_composer_slot:
+            self.home_layout.removeWidget(self.composer)
+            self.chat_composer_layout.addWidget(self.composer)
+        self._content_stack.setCurrentWidget(self.chat_page)
+        self.composer.setMaximumWidth(960)
+        self.skills_button.show()
+        self.send_button.show()
+        self._status_label.show()
+        self.update()
+
+    def _set_models(self, payload: dict) -> None:
+        self._loading_models = True
+        try:
+            current = str(payload.get("model") or "").strip()
+            names = [str(name).strip() for name in (payload.get("models") or []) if str(name).strip()]
+            if current and current not in names:
+                names.append(current)
+            self.model_combo.clear()
+            for name in names:
+                self.model_combo.addItem(name, name)
+            target = current or (names[0] if names else "")
+            index = self.model_combo.findData(target)
+            self.model_combo.setCurrentIndex(max(0, index))
+        finally:
+            self._loading_models = False
+
+    def _model_selected(self, index: int) -> None:
+        if self._loading_models:
+            return
+        model = self.model_combo.itemData(index)
+        if isinstance(model, str) and model.strip():
+            self.event.emit("model_changed", model.strip())
+
+    # -- skills ---------------------------------------------------------------
+
+    def _build_skill_completer(self) -> None:
+        self._skill_model = QStringListModel(self)
+        self._skill_completer = SkillCompleter(self._skill_model, self)
+        self._skill_completer.setCompletionMode(QCompleter.PopupCompletion)
+        self._skill_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self._skill_completer.setFilterMode(Qt.MatchStartsWith)
+        self._skill_completer.setMaxVisibleItems(8)
+        self._skill_completer.setWrapAround(True)
+        self._skill_completer.activated.connect(self._insert_skill_mention)
+        popup = self._skill_completer.popup()
+        popup.setObjectName("skillPopup")
+        popup.setUniformItemSizes(True)
+        self.input_box.textChanged.connect(self._refresh_skill_completer)
+        self.input_box.cursorPositionChanged.connect(self._refresh_skill_completer)
+        self._skill_completer.setWidget(self.input_box)
+
+    def _set_skills(self, payload: dict) -> None:
+        self._skills = [
+            {
+                "id": str(skill.get("id") or ""),
+                "name": str(skill.get("name") or ""),
+                "description": str(skill.get("description") or ""),
+            }
+            for skill in (payload.get("skills") or [])
+            if isinstance(skill, dict) and skill.get("name")
+        ]
+        self._active_skill_ids = {
+            str(skill_id) for skill_id in (payload.get("active") or [])
+        }
+        self._skill_model.setStringList([skill["name"] for skill in self._skills])
+        count = len(self._active_skill_ids)
+        self.skills_button.setText(
+            get_text("skills_count", self._lang).format(count=count) if count
+            else get_text("skills_title", self._lang)
+        )
+        self.skills_button.setProperty("active", "true" if count else "false")
+        self.skills_button.style().unpolish(self.skills_button)
+        self.skills_button.style().polish(self.skills_button)
+        active_names = [
+            skill["name"] for skill in self._skills
+            if skill["id"] in self._active_skill_ids
+        ]
+        self.skills_button.setToolTip(", ".join(active_names) or get_text("skills_title", self._lang))
+        self._refresh_skill_completer()
+
+    def _refresh_skill_completer(self) -> None:
+        if not self.input_box.hasFocus() or not self.input_box.isEnabled():
+            self._hide_skill_completer()
+            return
+        text = self.input_box.text()
+        position = self.input_box.cursorPosition()
+        match = SKILL_TOKEN_RE.search(text[:position])
+        if not match:
+            self._hide_skill_completer()
+            return
+        self._skill_token = (match.start(), position)
+        prefix = match.group(1)
+        self._skill_model.setStringList([
+            skill["name"] for skill in self._skills
+            if skill["name"].casefold().startswith(prefix.casefold())
+        ][:8])
+        self._skill_completer.setCompletionPrefix(prefix)
+        if self._skill_completer.completionCount() == 0:
+            self._hide_skill_completer()
+            return
+        self._skill_completer.complete(
+            QRect(0, self.input_box.height(), self.input_box.width(), 1)
+        )
+        self._skill_completer.popup().setCurrentIndex(
+            self._skill_completer.completionModel().index(0, 0)
+        )
+
+    def _hide_skill_completer(self) -> None:
+        self._skill_token = None
+        self._skill_completer.popup().hide()
+
+    def _insert_skill_mention(self, name: str) -> None:
+        token = self._skill_token
+        if token is None:
+            return
+        start, position = token
+        text = self.input_box.text()
+        end = position
+        while end < len(text) and re.match(r"[A-Za-z0-9_.-]", text[end]):
+            end += 1
+        if end < len(text) and text[end].isspace():
+            end += 1
+        replacement = f"@{name.lstrip('@')} "
+        self.input_box.setText(text[:start] + replacement + text[end:])
+        self.input_box.setCursorPosition(start + len(replacement))
+        self._hide_skill_completer()
+        self.input_box.setFocus()
 
     # -- palette / glass -----------------------------------------------------
 
@@ -732,8 +1070,11 @@ class ChatWindow(QWidget):
         inline_bg.setAlpha(180)
         self._inline_code_bg = inline_bg
         self._link_color = QColor(palette["accent"])
+        self._mention_color = QColor(palette.get("mention", palette["accent"]))
         self.setStyleSheet(chat_stylesheet(palette))
+        self._skill_completer.popup().setStyleSheet(chat_stylesheet(palette))
         self.sidebar.apply_palette(palette)
+        self._restyle_user_bubbles()
         self._restyle_range(0, self.transcript.document().characterCount())
         self.update()
 
@@ -758,6 +1099,7 @@ class ChatWindow(QWidget):
             self._opacity,
             self._maximize_opaque,
             self._maximized,
+            self._home,
         )
         if self._glass is not None and self._glass_key == key:
             return self._glass
@@ -793,6 +1135,21 @@ class ChatWindow(QWidget):
             shadow_steps, SHADOW_ALPHA, SHADOW_OFFSET_Y,
             gradient_light=106, gradient_dark=104, highlight_alpha=30,
         )
+        if self._home:
+            painter.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(panel, radius, radius)
+            painter.setClipPath(clip)
+            accent = QColor(self._palette["accent"])
+            accent.setAlpha(42 if not self._is_light else 30)
+            glow = QRadialGradient(
+                panel.center() + QPoint(panel.width() // 5, -panel.height() // 5),
+                panel.width() * 0.58,
+            )
+            glow.setColorAt(0.0, accent)
+            glow.setColorAt(1.0, Qt.transparent)
+            painter.fillRect(panel, glow)
+            painter.restore()
         painter.end()
         self._glass = pixmap
         self._glass_key = key
@@ -846,6 +1203,8 @@ class ChatWindow(QWidget):
                 self.setWindowTitle(str(data["title"]))
             if data.get("header"):
                 self._header.set_title(str(data["header"]))
+            if data.get("models") is not None:
+                self._set_models(data)
         elif op == "show":
             self._op_show()
         elif op == "hide":
@@ -859,6 +1218,8 @@ class ChatWindow(QWidget):
                 self.setWindowTitle(str(data["title"]))
             if data.get("header"):
                 self._header.set_title(str(data["header"]))
+        elif op == "models":
+            self._set_models(data)
         elif op == "append":
             self._append_message(
                 str(data.get("speaker", "")), str(data.get("text", "")),
@@ -867,6 +1228,7 @@ class ChatWindow(QWidget):
         elif op == "clear":
             self.transcript.clear()
             self._streaming = False
+            self._show_home()
         elif op == "stream_begin":
             self._stream_begin()
         elif op == "stream_replace":
@@ -892,6 +1254,8 @@ class ChatWindow(QWidget):
             self.sidebar.set_rows(
                 list(data.get("rows") or []), data.get("current")
             )
+        elif op == "skills":
+            self._set_skills(data)
         elif op == "attachments":
             self._set_attachments([str(path) for path in (data.get("paths") or [])])
         elif op == "palette":
@@ -930,17 +1294,6 @@ class ChatWindow(QWidget):
         cursor.movePosition(QTextCursor.End)
         return cursor
 
-    def _speaker_color(self, speaker: str) -> QColor:
-        if speaker.lower().startswith("you"):
-            return QColor(self._palette["user"])
-        return QColor(self._palette["accent"])
-
-    def _insert_label(self, cursor: QTextCursor, speaker: str) -> None:
-        fmt = QTextCharFormat()
-        fmt.setFontWeight(QFont.DemiBold)
-        fmt.setForeground(self._speaker_color(speaker))
-        cursor.insertText(f"{speaker}: ", fmt)
-
     def _insert_markdown(self, cursor: QTextCursor, text: str) -> None:
         if not text:
             return
@@ -970,17 +1323,29 @@ class ChatWindow(QWidget):
                         fragment.position() + fragment.length(), QTextCursor.KeepAnchor
                     )
                     fmt = fragment.charFormat()
+                    is_code = self._has_code_family(fmt)
                     if fmt.isAnchor():
                         link_format = QTextCharFormat()
                         link_format.setForeground(self._link_color)
                         link_format.setFontUnderline(True)
                         cursor.setCharFormat(link_format)
-                    elif self._has_code_family(fmt):
+                    elif is_code:
                         code_format = QTextCharFormat()
                         code_format.setBackground(self._inline_code_bg)
                         code_format.setFontFamilies(["Consolas"])
                         cursor.setCharFormat(code_format)
                 iterator += 1
+            mention_format = QTextCharFormat()
+            mention_format.setForeground(self._mention_color)
+            mention_format.setFontWeight(QFont.DemiBold)
+            for mention in MENTION_RE.finditer(block.text()):
+                mention_cursor = QTextCursor(document)
+                mention_cursor.setPosition(block.position() + mention.start())
+                mention_cursor.setPosition(
+                    block.position() + mention.end(), QTextCursor.KeepAnchor
+                )
+                if not self._has_code_family(mention_cursor.charFormat()):
+                    mention_cursor.setCharFormat(mention_format)
             block = block.next()
 
     @staticmethod
@@ -1022,19 +1387,78 @@ class ChatWindow(QWidget):
             block = block.previous()
 
     def _append_message(self, speaker: str, text: str, markdown: bool) -> None:
+        self._show_chat()
         cursor = self._transcript_cursor()
-        self._insert_label(cursor, speaker)
-        if markdown:
+        if speaker.lower().startswith("you"):
+            self._insert_user_bubble(cursor, text)
+        elif markdown:
             self._insert_markdown(cursor, text)
         else:
-            cursor.insertText(text)
+            self._insert_mentions(cursor, text)
         cursor.insertText("\n\n")
         self._reset_tail_formats()
         self._scroll_end()
 
+    def _insert_user_bubble(self, cursor: QTextCursor, text: str) -> None:
+        parts: list[str] = []
+        position = 0
+        for match in MENTION_RE.finditer(text):
+            parts.append(escape(text[position:match.start()]).replace("\n", "<br>"))
+            parts.append(
+                f'<span style="color:{self._mention_color.name()};font-weight:600;">'
+                f'{escape(match.group(0))}</span>'
+            )
+            position = match.end()
+        parts.append(escape(text[position:]).replace("\n", "<br>"))
+        background = self._palette["button"]
+        temporary = QTextDocument()
+        temporary.setDefaultFont(self.transcript.font())
+        temporary.setHtml(
+            '<table width="72%" align="right" cellspacing="0" cellpadding="0" border="0">'
+            f'<tr><td width="14" height="14" bgcolor="transparent"></td>'
+            f'<td height="14" bgcolor="{background}"></td>'
+            '<td width="14" bgcolor="transparent"></td></tr>'
+            f'<tr><td width="14" bgcolor="{background}"></td>'
+            f'<td bgcolor="{background}" style="padding:12px 16px;color:{self._palette["foreground"]};">'
+            f'{"".join(parts)}</td>'
+            f'<td width="14" bgcolor="{background}"></td></tr>'
+            '<tr><td width="14" height="14" bgcolor="transparent"></td>'
+            f'<td height="14" bgcolor="{background}"></td>'
+            '<td width="14" bgcolor="transparent"></td></tr></table>'
+        )
+        cursor.insertFragment(QTextDocumentFragment(temporary))
+
+    def _restyle_user_bubbles(self) -> None:
+        background = QColor(self._palette["button"])
+        for frame in self.transcript.document().rootFrame().childFrames():
+            if not isinstance(frame, QTextTable):
+                continue
+            for row in range(3):
+                for column in range(3):
+                    if row in (0, 2) and column in (0, 2):
+                        continue
+                    cell = frame.cellAt(row, column)
+                    cell_format = cell.format()
+                    cell_format.setBackground(background)
+                    cell.setFormat(cell_format)
+
+    def _insert_mentions(self, cursor: QTextCursor, text: str) -> None:
+        mention_format = QTextCharFormat()
+        mention_format.setForeground(self._mention_color)
+        mention_format.setFontWeight(QFont.DemiBold)
+        plain_format = QTextCharFormat()
+        position = 0
+        for match in MENTION_RE.finditer(text):
+            if match.start() > position:
+                cursor.insertText(text[position:match.start()], plain_format)
+            cursor.insertText(match.group(0), mention_format)
+            position = match.end()
+        if position < len(text):
+            cursor.insertText(text[position:], plain_format)
+
     def _stream_begin(self) -> None:
+        self._show_chat()
         cursor = self._transcript_cursor()
-        self._insert_label(cursor, "GD")
         self._stream_pos = cursor.position()
         self._streaming = True
         self._scroll_end()
@@ -1062,7 +1486,7 @@ class ChatWindow(QWidget):
                 if markdown:
                     self._insert_markdown(cursor, text)
                 else:
-                    cursor.insertText(text)
+                    self._insert_mentions(cursor, text)
         elif text:
             self._append_message("GD", text, markdown)
             self._streaming = False
@@ -1077,7 +1501,11 @@ class ChatWindow(QWidget):
     def _set_inputs(self, enabled: bool) -> None:
         self.input_box.setEnabled(enabled)
         self.attach_button.setEnabled(enabled)
+        self.model_combo.setEnabled(enabled)
+        self.skills_button.setEnabled(enabled)
         self.mic_button.setEnabled(enabled)
+        if not enabled:
+            self._hide_skill_completer()
 
     def _set_send_mode(self, stop: bool) -> None:
         self._stop_mode = stop
