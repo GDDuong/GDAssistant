@@ -19,14 +19,18 @@ the inserted blocks to theme fenced code (``nonBreakableLines()``) and links.
 
 from __future__ import annotations
 
+import ctypes
 import math
 import re
+import sys
+from ctypes import wintypes
 
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEvent,
     QEasingCurve,
     QPoint,
+    QRect,
     Qt,
     QStringListModel,
     QPropertyAnimation,
@@ -99,6 +103,13 @@ CHIP_MAX_CHARS = 26
 MAX_VISIBLE_CHIPS = 5
 MENTION_RE = re.compile(r"(?<!\w)@[A-Za-z0-9][A-Za-z0-9_.-]*")
 SKILL_TOKEN_RE = re.compile(r"(?<!\S)@([A-Za-z0-9_.-]*)$")
+
+WM_NCHITTEST = 0x0084
+WM_NCLBUTTONDOWN = 0x00A1
+HTCAPTION = 2
+HTMINBUTTON = 8
+HTMAXBUTTON = 9
+HTCLOSE = 20
 
 
 def _rgba(color: QColor, alpha: int) -> str:
@@ -385,27 +396,27 @@ class HeaderBar(QWidget):
         self.title_label.setObjectName("headerTitle")
         self.title_label.setAlignment(Qt.AlignCenter)
 
-        minimize_button = QPushButton("\u2014")
-        minimize_button.setObjectName("windowButton")
-        minimize_button.clicked.connect(lambda _checked=False: self.window().showMinimized())
+        self.minimize_button = QPushButton("\u2014")
+        self.minimize_button.setObjectName("windowButton")
+        self.minimize_button.clicked.connect(lambda _checked=False: self.window().showMinimized())
         self.maximize_button = QPushButton("\u25A1")
         self.maximize_button.setObjectName("windowButton")
         self.maximize_button.setToolTip(get_text("tip_maximize", lang))
         self.maximize_button.clicked.connect(
             lambda _checked=False: self.window().toggle_maximize()
         )
-        close_button = QPushButton("\u2715")
-        close_button.setObjectName("closeButton")
-        close_button.clicked.connect(lambda _checked=False: self.window().close())
+        self.close_button = QPushButton("\u2715")
+        self.close_button.setObjectName("closeButton")
+        self.close_button.clicked.connect(lambda _checked=False: self.window().close())
 
         layout.addWidget(self.file_button)
         layout.addWidget(self.mode_button)
         layout.addStretch(1)
         layout.addWidget(self.title_label)
         layout.addStretch(1)
-        layout.addWidget(minimize_button)
+        layout.addWidget(self.minimize_button)
         layout.addWidget(self.maximize_button)
-        layout.addWidget(close_button)
+        layout.addWidget(self.close_button)
 
     def set_title(self, text: str) -> None:
         self.title_label.setText(text)
@@ -1301,6 +1312,56 @@ class ChatWindow(QWidget):
         self._glass = pixmap
         self._glass_key = key
         return pixmap
+
+    # -- native Windows frame -------------------------------------------------
+
+    def nativeEvent(self, eventType, message):
+        if sys.platform == "win32" and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_NCHITTEST:
+                x = ctypes.c_short(msg.lParam & 0xFFFF).value
+                y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                hit = self._native_hit_test(x, y)
+                if hit is not None:
+                    return True, hit
+            elif msg.message == WM_NCLBUTTONDOWN and self._native_caption_action(msg.wParam):
+                return True, 0
+        return super().nativeEvent(eventType, message)
+
+    def _native_hit_test(self, x: int, y: int) -> int | None:
+        if not self.isVisible():
+            return None
+        point = QPoint(x, y)
+        for button, hit in (
+            (self._header.minimize_button, HTMINBUTTON),
+            (self._header.maximize_button, HTMAXBUTTON),
+            (self._header.close_button, HTCLOSE),
+        ):
+            if button.isVisible() and self._global_rect(button).contains(point):
+                return hit
+        if self._global_rect(self._header).contains(point):
+            if any(self._global_rect(button).contains(point) for button in (
+                self._header.file_button, self._header.mode_button,
+            )):
+                return None
+            # Native caption hit tests keep Aero Snap and Snap Layouts in Windows' hands.
+            return HTCAPTION
+        return None
+
+    def _native_caption_action(self, hit: int) -> bool:
+        if hit == HTMINBUTTON:
+            self.showMinimized()
+        elif hit == HTMAXBUTTON:
+            self.toggle_maximize()
+        elif hit == HTCLOSE:
+            self.close()
+        else:
+            return False
+        return True
+
+    @staticmethod
+    def _global_rect(widget: QWidget) -> QRect:
+        return QRect(widget.mapToGlobal(QPoint(0, 0)), widget.size())
 
     # -- maximize --------------------------------------------------------------
 

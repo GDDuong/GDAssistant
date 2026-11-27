@@ -780,6 +780,52 @@ def test_opacity_and_maximize():
     print(f"OK  opacity op + clamp + maximize edge-to-edge round-trip ({path})")
 
 
+def test_native_window_hit_testing():
+    import ctypes
+    from ctypes import wintypes
+
+    from ui_qt.chat_window import (
+        HTCAPTION, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, WM_NCHITTEST, ChatWindow,
+    )
+
+    app = QApplication.instance()
+    window = ChatWindow(get_theme("dark"), "en", reduced_motion=True)
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    app.processEvents()
+
+    def center(widget):
+        point = widget.mapToGlobal(widget.rect().center())
+        return point.x(), point.y()
+
+    for widget, expected in (
+        (window._header.minimize_button, HTMINBUTTON),
+        (window._header.maximize_button, HTMAXBUTTON),
+        (window._header.close_button, HTCLOSE),
+        (window._header.title_label, HTCAPTION),
+        (window._header.file_button, None),
+        (window.transcript, None),
+    ):
+        assert window._native_hit_test(*center(widget)) == expected, widget.objectName()
+
+    x, y = center(window._header.maximize_button)
+    msg = wintypes.MSG()
+    msg.hwnd = int(window.winId())
+    msg.message = WM_NCHITTEST
+    msg.lParam = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+    handled, result = window.nativeEvent(b"windows_generic_MSG", ctypes.addressof(msg))
+    assert handled and result == HTMAXBUTTON, (handled, result)
+
+    assert window._native_caption_action(HTMAXBUTTON) and window.isMaximized()
+    window._native_caption_action(HTMAXBUTTON)
+    assert not window.isMaximized()
+    assert window._native_caption_action(HTMINBUTTON) and window.isMinimized()
+    window.showNormal()
+    app.processEvents()
+    assert window._native_caption_action(HTCLOSE) and not window.isVisible()
+    print("OK  native caption hit tests + maximize/minimize/close actions")
+
+
 def test_toggle_switch():
     from ui_qt.settings_window import ToggleSwitch
 
@@ -1113,6 +1159,7 @@ def run() -> None:
     test_chat_rail_and_scroll()
     test_chat_motion_tracking()
     test_opacity_and_maximize()
+    test_native_window_hit_testing()
     test_toggle_switch()
     test_wizard()
     test_orb_motion()
