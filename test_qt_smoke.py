@@ -762,10 +762,29 @@ def test_skills_window():
 def test_launch_chat_ui_smoke():
     import tkinter as tk
     import main
+    import gd_core.wakeword as wakeword
 
     class FakeService:
+        def __init__(self):
+            self.ops = []
+
         def __getattr__(self, _name):
             return lambda *_args, **_kwargs: None
+
+        def chat_op(self, op, payload=None):
+            self.ops.append((op, payload))
+
+    class FakeWakeListener:
+        callback = None
+
+        def __init__(self, *, on_wake, **_kwargs):
+            type(self).callback = on_wake
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
 
     class DummyThread:
         def __init__(self, *_args, **_kwargs):
@@ -778,21 +797,40 @@ def test_launch_chat_ui_smoke():
     original_hotkey = main.register_hotkey
     original_thread = main.threading.Thread
     original_mainloop = tk.Tk.mainloop
+    original_config = main.load_app_config
+    original_wake_listener = wakeword.WakeWordListener
     try:
-        main.get_qt_service = lambda: FakeService()
+        service = FakeService()
+        main.get_qt_service = lambda: service
         main.register_hotkey = lambda *_args: True
         main.threading.Thread = DummyThread
         tk.Tk.mainloop = lambda _self: None
-        main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en")
+        wakeword.WakeWordListener = FakeWakeListener
+        for bubble_enabled in (True, False):
+            main.load_app_config = lambda enabled=bubble_enabled: dict(
+                original_config(), wake_word_enabled=True, voice_orb_enabled=enabled
+            )
+            main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en")
+            service.ops.clear()
+            scheduled = []
+            main._active_root.after = lambda _delay, callback: scheduled.append(callback)
+            FakeWakeListener.callback()
+            scheduled.pop()()
+            assert (("show", None) in service.ops) is (not bubble_enabled), service.ops
+            assert ("inputs", {"enabled": False}) in service.ops, service.ops
+            main._active_root.destroy()
+            main._active_root = None
     finally:
         main.get_qt_service = original_service
         main.register_hotkey = original_hotkey
         main.threading.Thread = original_thread
         tk.Tk.mainloop = original_mainloop
+        main.load_app_config = original_config
+        wakeword.WakeWordListener = original_wake_listener
         if main._active_root is not None:
             main._active_root.destroy()
             main._active_root = None
-    print("OK  Qt chat launch wiring (Skills callback regression)")
+    print("OK  Qt launch wiring + bubble-only wake activation (Skills callback regression)")
 
 
 def test_service_module():

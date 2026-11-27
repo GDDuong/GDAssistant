@@ -1796,7 +1796,8 @@ def launch_chat_ui(
             return
         if not inputs_enabled:
             return
-        service.chat_op("show")
+        if not load_app_config().get("voice_orb_enabled", True):
+            service.chat_op("show")
         start_voice_listening()
 
     def apply_wake_settings() -> None:
