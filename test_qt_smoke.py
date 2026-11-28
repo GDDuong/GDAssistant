@@ -15,7 +15,7 @@ from pathlib import Path
 os.environ["APPDATA"] = tempfile.mkdtemp(prefix="gd_qt_")
 sys.path.insert(0, str(Path(__file__).parent))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, Qt
 from PySide6.QtWidgets import QApplication
 
 import main
@@ -314,6 +314,50 @@ def test_chat_window_render():
         print(f"OK  chat window render {theme_name} ({path})")
 
 
+def test_chat_bubble_widths():
+    from PySide6.QtGui import QTextLength, QTextTable
+    from ui_qt.chat_window import ChatWindow
+
+    app = QApplication.instance()
+    window = ChatWindow(get_theme("dark"), "en", reduced_motion=True)
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.show()
+    app.processEvents()
+    messages = (
+        "Hi",
+        "First line\nA somewhat longer second line",
+        "This is a long user message that should wrap instead of forcing the bubble wider. " * 4,
+    )
+    for text in messages:
+        window.apply_op("append", {"speaker": "You", "text": text, "markdown": False})
+    app.processEvents()
+
+    tables = [
+        frame for frame in window.transcript.document().rootFrame().childFrames()
+        if isinstance(frame, QTextTable)
+    ]
+    widths = [table.format().width().rawValue() for table in tables]
+    assert len(widths) == 3
+    assert widths[0] == 128
+    assert widths[0] < widths[1] < widths[2]
+    assert widths[2] <= window.transcript.viewport().width()
+    assert tables[2].cellAt(1, 1).firstCursorPosition().block().layout().lineCount() > 1
+    assert all(table.format().width().type() == QTextLength.FixedLength for table in tables)
+
+    original_size = window.size()
+    window.resize(original_size.width() - 200, original_size.height())
+    app.processEvents()
+    assert tables[2].format().width().rawValue() < widths[2], "long bubbles must shrink on resize"
+    window.resize(original_size)
+    app.processEvents()
+    assert tables[2].format().width().rawValue() == widths[2], "long bubbles must restore their cap"
+
+    path = Path(tempfile.gettempdir()) / "gd_qt_chat_bubbles.png"
+    assert window.grab().save(str(path))
+    window.close()
+    print(f"OK  short/multiline/wrapped user bubble widths ({path})")
+
+
 def test_chat_page_transition():
     import time
 
@@ -441,7 +485,7 @@ def test_v06_settings_payload():
 
 
 def test_chat_skills_and_mentions():
-    from PySide6.QtGui import QColor, QTextCursor, QTextFormat, QTextTable
+    from PySide6.QtGui import QColor, QTextCursor, QTextFormat, QTextLength, QTextTable
     from ui_qt.chat_window import ChatWindow
 
     app = QApplication.instance()
@@ -476,9 +520,26 @@ def test_chat_skills_and_mentions():
     assert tables[0].format().background().style() == Qt.NoBrush
     assert tables[0].format().border() == 0
     assert tables[0].format().stringProperty(QTextFormat.UserProperty) == "user-bubble"
+    width = tables[0].format().width()
+    assert width.type() == QTextLength.FixedLength
+    assert 128 <= width.rawValue() <= max(160, int(window.transcript.viewport().width() * 0.72))
+    constraints = tables[0].format().columnWidthConstraints()
+    assert all(item.type() == QTextLength.FixedLength for item in constraints)
+    assert sum(item.rawValue() for item in constraints) == width.rawValue()
     assert tables[0].cellAt(1, 1).format().background().color() == QColor(get_theme("dark")["button"])
-    for corner in ((0, 0), (0, 2), (2, 0), (2, 2)):
-        assert tables[0].cellAt(*corner).format().background().style() == Qt.NoBrush
+    outer_inner = {
+        (0, 0): ((0, 0), (13, 13)),
+        (0, 2): ((13, 0), (0, 13)),
+        (2, 0): ((0, 13), (13, 0)),
+        (2, 2): ((13, 13), (0, 0)),
+    }
+    for corner, (outer, inner) in outer_inner.items():
+        brush = tables[0].cellAt(*corner).format().background()
+        assert brush.style() == Qt.TexturePattern, "tail cleanup must preserve rounded corners"
+        image = brush.texture().toImage()
+        assert image.size().width() == image.size().height() == 14
+        assert image.pixelColor(*outer).alpha() == 0
+        assert image.pixelColor(*inner).alpha() > 240
     for name in ("@helper", "@reviewer"):
         position = window.transcript.toPlainText().index(name)
         cursor = QTextCursor(document)
@@ -520,7 +581,8 @@ def test_chat_rail_and_scroll():
     window.show()
     app.processEvents()
     assert window._glow_anim.state() == QAbstractAnimation.Stopped
-    assert window._glow_phase == 0.25
+    assert window._glow_target is None
+    assert window._glow_offset.x() == 0.0 and window._glow_offset.y() == -0.25
 
     # Taskbar click-to-minimize needs WS_MINIMIZEBOX on the frameless window.
     assert window.windowFlags() & Qt.WindowMinimizeButtonHint, (
@@ -573,6 +635,7 @@ def test_chat_rail_and_scroll():
 def test_chat_motion_tracking():
     import time
 
+    from PySide6.QtCore import QAbstractAnimation
     from ui_qt.chat_window import ChatWindow
     from ui_qt.motion import tick_interval_ms
 
@@ -581,12 +644,17 @@ def test_chat_motion_tracking():
     window.setAttribute(Qt.WA_DontShowOnScreen)
     window.show()
     app.processEvents()
-    phase_before = window._glow_phase
+    assert window._glow_anim.state() == QAbstractAnimation.Running
+    assert 12000 <= window._glow_anim.duration() <= 18000
+    assert window._glow_anim.easingCurve().type() == QEasingCurve.InOutSine
+    assert -0.85 <= window._glow_target.x() <= 0.85
+    assert -0.85 <= window._glow_target.y() <= 0.85
+    offset_before = window._glow_offset
     deadline = time.monotonic() + 0.6
-    while time.monotonic() < deadline and window._glow_phase == phase_before:
+    while time.monotonic() < deadline and window._glow_offset == offset_before:
         app.processEvents()
         time.sleep(0.005)
-    assert window._glow_phase != phase_before, "idle ambient glow should drift slowly"
+    assert window._glow_offset != offset_before, "idle ambient glow should drift slowly"
 
     sidebar = window.sidebar
     handle = sidebar._toggle_button
@@ -758,7 +826,7 @@ def test_opacity_and_maximize():
     assert window._maximized, "changeEvent must track the maximized state"
     assert window._header.maximize_button.text() == "\u2750"
     margins = window._root_layout.contentsMargins()
-    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (0, 0, 0, 0)
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (8, 8, 8, 8)
     glass = window._glass_pixmap()
     assert glass.width() == window.width(), "maximized glass must fill the window (no shadow margin)"
     assert center_alpha(window) == 255, "maximized is fully opaque by default"
@@ -777,7 +845,7 @@ def test_opacity_and_maximize():
     assert window._header.maximize_button.text() == "\u25A1"
     assert center_alpha(window) < 255, "restoring keeps the slider opacity"
     window.close()
-    print(f"OK  opacity op + clamp + maximize edge-to-edge round-trip ({path})")
+    print(f"OK  opacity op + clamp + maximize thin-margin round-trip ({path})")
 
 
 def test_native_window_hit_testing():
@@ -1153,6 +1221,7 @@ def run() -> None:
     test_v06_settings_payload()
     test_chat_home_and_model()
     test_chat_window_render()
+    test_chat_bubble_widths()
     test_chat_page_transition()
     test_chat_composer_resize()
     test_chat_skills_and_mentions()

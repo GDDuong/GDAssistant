@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import random
 import re
 import sys
 from ctypes import wintypes
@@ -30,6 +31,7 @@ from PySide6.QtCore import (
     QEvent,
     QEasingCurve,
     QPoint,
+    QPointF,
     QRect,
     Qt,
     QStringListModel,
@@ -38,6 +40,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QFont,
     QPainter,
@@ -88,6 +91,7 @@ SHADOW_STEPS = 10
 SHADOW_ALPHA = 7  # per layer; overlapping layers fade toward the edges
 PANEL_RADIUS = 16
 SIDEBAR_RADIUS = 12
+MAXIMIZED_MARGIN = 8
 
 # Entrance motion: MOTION_STANDARD with OutCubic (Qt design skill).
 ENTRANCE_MS = 170
@@ -755,14 +759,12 @@ class ChatWindow(QWidget):
         self._opacity = max(0.4, min(1.0, float(opacity or 1.0)))
         self._maximize_opaque = bool(maximize_opaque)
         self._maximized = False
-        self._glow_phase = 0.25 if reduced_motion else 0.0
+        self._glow_offset = QPointF(0.0, -0.25 if reduced_motion else 0.0)
+        self._glow_target: QPointF | None = None
         self._glow_anim = QVariantAnimation(self)
-        self._glow_anim.setDuration(18000)
-        self._glow_anim.setStartValue(0.0)
-        self._glow_anim.setEndValue(1.0)
-        self._glow_anim.setLoopCount(-1)
         self._glow_anim.setEasingCurve(QEasingCurve.InOutSine)
-        self._glow_anim.valueChanged.connect(self._set_glow_phase)
+        self._glow_anim.valueChanged.connect(self._set_glow_offset)
+        self._glow_anim.finished.connect(self._advance_glow)
 
         # WindowMinimizeButtonHint adds WS_MINIMIZEBOX, which the shell needs
         # for click-taskbar-button-to-minimize on this frameless window.
@@ -858,6 +860,7 @@ class ChatWindow(QWidget):
         self.transcript = QTextBrowser()
         self.transcript.setObjectName("transcript")
         self.transcript.setOpenExternalLinks(True)
+        self.transcript.viewport().installEventFilter(self)
         chat_layout.addWidget(self.transcript, 1)
         # Re-wraps from resizing or the sidebar collapsing change the scroll
         # range; track whether the view sits at the bottom so the range
@@ -964,6 +967,9 @@ class ChatWindow(QWidget):
         self.input_box.setFixedHeight(max(36, min(140, int(math.ceil(height)) + 12)))
 
     def eventFilter(self, watched, event) -> bool:
+        if (hasattr(self, "transcript") and watched is self.transcript.viewport()
+                and event.type() == QEvent.Resize):
+            self._resize_user_bubbles()
         if watched is self.input_box and event.type() == QEvent.KeyPress:
             if self._skill_completer.popup().isVisible():
                 return False
@@ -1215,9 +1221,21 @@ class ChatWindow(QWidget):
         self._paint_ambient_glow(painter)
         painter.end()
 
-    def _set_glow_phase(self, value: float) -> None:
-        self._glow_phase = float(value)
+    def _set_glow_offset(self, value: QPointF) -> None:
+        self._glow_offset = value
         self.update()
+
+    def _advance_glow(self) -> None:
+        if self._reduced_motion:
+            return
+        self._glow_target = QPointF(
+            random.uniform(-0.85, 0.85), random.uniform(-0.85, 0.85)
+        )
+        self._glow_anim.stop()
+        self._glow_anim.setDuration(random.randint(12000, 18000))
+        self._glow_anim.setStartValue(self._glow_offset)
+        self._glow_anim.setEndValue(self._glow_target)
+        self._glow_anim.start()
 
     def _paint_ambient_glow(self, painter: QPainter) -> None:
         if self._maximized:
@@ -1232,20 +1250,16 @@ class ChatWindow(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(panel, radius, radius)
         painter.setClipPath(clip)
-        angle = self._glow_phase * math.tau
-        home_center = panel.center() + QPoint(
-            int(panel.width() * 0.10 * math.sin(angle)),
-            int(-panel.height() * 0.06 + panel.height() * 0.04 * math.cos(angle)),
+        home_center = QPointF(panel.center()) + QPointF(
+            panel.width() * 0.10 * self._glow_offset.x(),
+            panel.height() * (-0.06 + 0.08 * self._glow_offset.y()),
         )
-        chat_center = QPoint(
-            panel.center().x() + int(panel.width() * 0.07 * math.sin(angle)),
-            panel.top() + int(panel.height() * 0.12 + panel.height() * 0.02 * math.cos(angle)),
+        chat_center = QPointF(
+            panel.center().x() + panel.width() * 0.07 * self._glow_offset.x(),
+            panel.top() + panel.height() * (0.12 + 0.04 * self._glow_offset.y()),
         )
         mix = self._home_mix
-        center = QPoint(
-            round(home_center.x() + (chat_center.x() - home_center.x()) * mix),
-            round(home_center.y() + (chat_center.y() - home_center.y()) * mix),
-        )
+        center = home_center + (chat_center - home_center) * mix
         glow_radius = panel.width() * (0.58 + (0.50 - 0.58) * mix)
         light_alpha = 30 + (24 - 30) * mix
         alpha = round(light_alpha if self._is_light else 42 + (34 - 42) * mix)
@@ -1378,7 +1392,10 @@ class ChatWindow(QWidget):
                 self._maximized = maximized
                 self._header.set_maximized(maximized)
                 if maximized:
-                    self._root_layout.setContentsMargins(0, 0, 0, 0)
+                    self._root_layout.setContentsMargins(
+                        MAXIMIZED_MARGIN, MAXIMIZED_MARGIN,
+                        MAXIMIZED_MARGIN, MAXIMIZED_MARGIN,
+                    )
                 else:
                     self._root_layout.setContentsMargins(
                         SHADOW_MARGIN + 16, SHADOW_MARGIN + 12,
@@ -1399,7 +1416,7 @@ class ChatWindow(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if not self._reduced_motion and self._glow_anim.state() == QAbstractAnimation.Stopped:
-            self._glow_anim.start()
+            self._advance_glow()
 
     def hideEvent(self, event) -> None:
         self._glow_anim.stop()
@@ -1602,8 +1619,13 @@ class ChatWindow(QWidget):
         ending in a fenced code block would leave its background on the
         separator gap and tint whatever comes next. Reset trailing empty
         paragraphs to the plain defaults."""
-        block = self.transcript.document().lastBlock()
-        while block.isValid() and not block.text():
+        document = self.transcript.document()
+        last_frame_end = max(
+            (frame.lastPosition() for frame in document.rootFrame().childFrames()),
+            default=-1,
+        )
+        block = document.lastBlock()
+        while block.isValid() and not block.text() and block.position() > last_frame_end:
             cursor = QTextCursor(block)
             cursor.setBlockFormat(QTextBlockFormat())
             cursor.setBlockCharFormat(QTextCharFormat())
@@ -1623,20 +1645,35 @@ class ChatWindow(QWidget):
         self._reset_tail_formats()
         self._scroll_end()
 
+    def _bubble_max_width(self) -> int:
+        available_width = self.transcript.viewport().width()
+        if available_width < 240:
+            available_width = self.width() - SIDEBAR_W - 100
+        return max(160, int(max(240, available_width) * 0.72))
+
     def _insert_user_bubble(self, cursor: QTextCursor, text: str) -> None:
+        metrics = self.transcript.fontMetrics()
+        text_width = max(
+            (metrics.horizontalAdvance(line) for line in text.splitlines() or [""]),
+            default=0,
+        )
+        natural_width = max(128, text_width + 64)
+        bubble_width = min(self._bubble_max_width(), natural_width)
+
         table = cursor.insertTable(3, 3)
         table_format = table.format()
         table_format.setAlignment(Qt.AlignRight)
-        table_format.setWidth(QTextLength(QTextLength.PercentageLength, 72))
+        table_format.setWidth(QTextLength(QTextLength.FixedLength, bubble_width))
         table_format.setColumnWidthConstraints([
             QTextLength(QTextLength.FixedLength, 14),
-            QTextLength(QTextLength.PercentageLength, 72),
+            QTextLength(QTextLength.FixedLength, bubble_width - 28),
             QTextLength(QTextLength.FixedLength, 14),
         ])
         table_format.setCellPadding(0)
         table_format.setBorder(0)
         table_format.clearBackground()
         table_format.setProperty(QTextFormat.UserProperty, "user-bubble")
+        table_format.setProperty(QTextFormat.UserProperty + 1, natural_width)
         table.setFormat(table_format)
 
         background = self._bubble_bg
@@ -1645,7 +1682,7 @@ class ChatWindow(QWidget):
                 cell = table.cellAt(row, column)
                 cell_format = QTextTableCellFormat()
                 if row in (0, 2) and column in (0, 2):
-                    cell_format.clearBackground()
+                    cell_format.setBackground(self._bubble_corner_brush(row, column))
                 else:
                     cell_format.setBackground(background)
                 cell_format.setPadding(0)
@@ -1666,19 +1703,54 @@ class ChatWindow(QWidget):
         self._insert_mentions(content.firstCursorPosition(), text)
         cursor.setPosition(cursor.document().rootFrame().lastPosition())
 
+    def _resize_user_bubbles(self) -> None:
+        max_width = self._bubble_max_width()
+        for frame in self.transcript.document().rootFrame().childFrames():
+            if (not isinstance(frame, QTextTable)
+                    or frame.format().stringProperty(QTextFormat.UserProperty) != "user-bubble"):
+                continue
+            natural_width = frame.format().property(QTextFormat.UserProperty + 1)
+            if not isinstance(natural_width, (int, float)):
+                continue
+            width = min(max_width, max(128, int(natural_width)))
+            if frame.format().width().rawValue() == width:
+                continue
+            table_format = frame.format()
+            table_format.setWidth(QTextLength(QTextLength.FixedLength, width))
+            table_format.setColumnWidthConstraints([
+                QTextLength(QTextLength.FixedLength, 14),
+                QTextLength(QTextLength.FixedLength, width - 28),
+                QTextLength(QTextLength.FixedLength, 14),
+            ])
+            frame.setFormat(table_format)
+
+    def _bubble_corner_brush(self, row: int, column: int) -> QBrush:
+        size = 14
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self._bubble_bg)
+        center_x = size if column == 0 else 0
+        center_y = size if row == 0 else 0
+        painter.drawEllipse(center_x - size, center_y - size, size * 2, size * 2)
+        painter.end()
+        return QBrush(pixmap)
+
     def _restyle_user_bubbles(self) -> None:
-        background = self._bubble_bg
         for frame in self.transcript.document().rootFrame().childFrames():
             if (not isinstance(frame, QTextTable)
                     or frame.format().stringProperty(QTextFormat.UserProperty) != "user-bubble"):
                 continue
             for row in range(3):
                 for column in range(3):
-                    if row in (0, 2) and column in (0, 2):
-                        continue
                     cell = frame.cellAt(row, column)
                     cell_format = QTextTableCellFormat(cell.format())
-                    cell_format.setBackground(background)
+                    if row in (0, 2) and column in (0, 2):
+                        cell_format.setBackground(self._bubble_corner_brush(row, column))
+                    else:
+                        cell_format.setBackground(self._bubble_bg)
                     cell.setFormat(cell_format)
 
     def _insert_mentions(self, cursor: QTextCursor, text: str) -> None:
