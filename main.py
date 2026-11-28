@@ -1161,6 +1161,8 @@ def launch_chat_ui(
     lang: str = "en",
     personality: str = "",
     theme: str = DEFAULT_THEME,
+    start_mode: str = "chat",
+    start_dir: str | None = None,
 ) -> None:
     global _active_root, _active_hwnd, _ui_mode
     try:
@@ -1224,7 +1226,7 @@ def launch_chat_ui(
     def apply_settings(values: dict[str, Any]) -> list[str]:
         """Apply a settings payload built by either settings UI (Tk or Qt).
         Returns the hotkey actions whose registration failed."""
-        nonlocal model, session, code_panel, theme, personality
+        nonlocal model, session, code_controller, theme, personality
         new_hotkeys: dict[str, str] = {}
         for action, _label_key, default_value in hotkey_specs:
             key = "hotkey" if action == "open" else f"hotkey_{action}"
@@ -1292,12 +1294,22 @@ def launch_chat_ui(
         })
         theme = values.get("theme") or DEFAULT_THEME
         apply_chat_theme(theme, accent_color)
-        code_was_visible = code_panel is not None and bool(code_panel.winfo_manager())
-        if code_panel is not None:
-            code_panel.destroy()
-            code_panel = None
+        code_was_visible = _ui_mode == "code" and code_controller is not None
+        code_conversation_id = (
+            str(code_controller.conv["id"])
+            if code_was_visible and code_controller.conv is not None
+            else None
+        )
+        if code_controller is not None:
+            code_controller.shutdown()
+            code_controller = None
+        service.code_op("opacity", {"value": new_opacity, "maximize_opaque": new_maximize_opaque})
+        service.code_op("models", {
+            "models": list(COMMON_GEMINI_MODELS),
+            "model": get_code_model(load_app_config(), new_chat_model),
+        })
         if code_was_visible:
-            switch_to_code()
+            switch_to_code(code_conversation_id)
         return failed_actions
 
     def qt_settings_payload() -> dict[str, Any]:
@@ -1373,6 +1385,12 @@ def launch_chat_ui(
     file_menu.add_command(label=get_text("skills_title", lang), command=lambda: open_skills_dialog())
     file_menu.add_separator()
     file_menu.add_command(label=get_text("menu_exit", lang), command=lambda: os._exit(0))
+
+    code_file_menu = tk.Menu(root, tearoff=0)
+    code_file_menu.add_command(label=get_text("menu_settings", lang), command=lambda: open_settings_dialog())
+    code_file_menu.add_command(label=get_text("skills_title", lang), command=lambda: open_code_skills_dialog())
+    code_file_menu.add_separator()
+    code_file_menu.add_command(label=get_text("menu_exit", lang), command=lambda: os._exit(0))
 
     mode_bar = tk.Frame(root, bg=colors["panel"], padx=4, pady=3)
     mode_bar.pack(fill=tk.X, side=tk.TOP, pady=(0, 8))
@@ -1650,8 +1668,7 @@ def launch_chat_ui(
         status.set(get_text("status_stopping", lang))
 
     def apply_chat_theme(theme_name: str, accent_color: str | None = None) -> None:
-        """Apply the selected shared appearance to the Qt chat window and to
-        the Tk widgets that remain (the Code Mode host and its menu bar)."""
+        """Apply the shared appearance to both Qt windows and the Tk menu host."""
         nonlocal colors
         colors = get_theme(theme_name, accent_color)
         root.configure(bg=colors["background"])
@@ -1664,6 +1681,7 @@ def launch_chat_ui(
                 activeforeground=colors["foreground"],
             )
         service.chat_op("palette", {"palette": colors})
+        service.code_op("palette", {"palette": colors})
 
     def perform_text_request(
         message: str,
@@ -1818,13 +1836,19 @@ def launch_chat_ui(
     # Chat and Code intentionally share one Tk root. Switching modes never
     # starts a second GD Assistant process, so the single-instance guard stays
     # meaningful and both modes can use the same configured API client.
-    code_panel: Any | None = None
+    code_controller: Any | None = None
+    code_start_dir = Path(start_dir).expanduser() if start_dir else None
+    code_pending_files: list[str] = []
+    code_show_archived = False
+
+    def push_code_attachments() -> None:
+        service.code_op("attachments", {"paths": list(code_pending_files)})
 
     wake_listener = None
 
     def handle_wake() -> None:
         # Wake word drives Chat Mode only; Code Mode sessions ignore it.
-        if code_panel is not None and code_panel.winfo_manager():
+        if _ui_mode == "code":
             return
         if not inputs_enabled:
             return
@@ -1857,43 +1881,50 @@ def launch_chat_ui(
     def switch_to_chat() -> None:
         global _ui_mode
         _ui_mode = "chat"
-        if code_panel is not None:
-            code_panel.pack_forget()
+        service.code_op("hide")
         root.withdraw()
         service.chat_op("show")
         service.chat_op("focus_input")
 
     def switch_to_code(conversation_id: str | None = None) -> None:
         global _ui_mode
-        nonlocal code_panel
+        nonlocal code_controller
         _ui_mode = "code"
         service.chat_op("hide")
-        if code_panel is None:
-            from ui_tk.code_gui import CodeAgentPanel
+        if code_controller is None:
+            from gd_core.code_controller import CodeModeController
 
             current_config = load_app_config()
             code_model = get_code_model(current_config, model)
             code_settings = current_config.get("code_mode") or {}
-            code_panel = CodeAgentPanel(
-                root,
+            service.open_code_window({
+                "palette": colors,
+                "lang": lang,
+                "title": f"{APP_NAME} {APP_VERSION}",
+                "header": get_text("mode_code", lang),
+                "opacity": float(current_config.get("window_opacity") or 0.93),
+                "maximize_opaque": bool(current_config.get("maximize_opaque", True)),
+                "models": list(COMMON_GEMINI_MODELS),
+                "model": code_model,
+                "settings": code_settings,
+            })
+            code_controller = CodeModeController(
                 client,
-                model=code_model,
-                theme=theme,
+                code_model,
+                start_dir=code_start_dir,
                 debug=DEBUG_CONSOLE,
                 lang=lang,
                 conversation_id=conversation_id,
+                store=store,
                 settings=code_settings,
-                accent_color=current_config.get("accent_color"),
-                on_settings_change=lambda updated: save_app_config({"code_mode": updated}),
+                send_op=service.code_op,
+                schedule=lambda callback: root.after(0, callback),
+                approval_callback=service.request_approval,
             )
-            code_panel.bind("<<CodeSettings>>", lambda _e: open_settings_dialog())
         elif conversation_id:
-            code_panel.load_conversation(conversation_id)
-        root.deiconify()
-        capture_root_hwnd()
-        code_panel.pack(fill=tk.BOTH, expand=True)
-        root.title(f"{APP_NAME} {APP_VERSION} — {get_text('mode_code', lang)}")
-        root.after(50, lambda: bring_to_foreground(_active_hwnd) if _active_hwnd else None)
+            code_controller.load_conversation(conversation_id)
+        service.code_op("show")
+        service.code_op("focus_input")
 
     # Voice and Code shortcuts only mean something while this window exists,
     # so they join the global "open" hotkey here rather than in main().
@@ -1904,7 +1935,7 @@ def launch_chat_ui(
 
     def hotkey_code_action() -> None:
         def toggle() -> None:
-            if code_panel is not None and code_panel.winfo_manager():
+            if _ui_mode == "code":
                 log_debug("[HOTKEY] Code hotkey -> switching to Chat")
                 switch_to_chat()
             else:
@@ -1953,7 +1984,7 @@ def launch_chat_ui(
 
     def handle_chat_event(op: str, payload: Any) -> None:
         """Dispatch a gesture from the Qt chat window (always on the Tk thread)."""
-        nonlocal sidebar_archived, model, session, code_panel
+        nonlocal sidebar_archived, model, session, code_controller
         if op == "send":
             submit_message(str(payload or ""))
         elif op == "stop":
@@ -1984,9 +2015,9 @@ def launch_chat_ui(
                     seed_messages=(current_conv or {}).get("messages"),
                     skills=selected_skills(),
                 )
-                if code_panel is not None:
-                    code_panel.destroy()
-                    code_panel = None
+                if code_controller is not None:
+                    code_controller.shutdown()
+                    code_controller = None
         elif op == "close":
             log_debug("[CHAT] Window hidden; app stays alive in the tray")
         elif op == "sidebar_open":
@@ -2020,6 +2051,163 @@ def launch_chat_ui(
         else:
             log_debug(f"[CHAT] Unknown op: {op}")
 
+    def open_code_skills_dialog() -> None:
+        if code_controller is None:
+            return
+        try:
+            active = list((code_controller.conv or {}).get("skills") or [])
+            payload = {
+                "skills": [
+                    {"id": skill.id, "name": skill.name, "description": skill.description, "path": str(skill.path)}
+                    for skill in code_controller.session.skill_manager.discover()
+                ],
+                "active": active,
+            }
+            service.on_skills_changed(
+                lambda active_ids: root.after(0, lambda: code_controller.set_skills(list(active_ids)))
+            )
+            service.open_skills(payload, colors, lang)
+        except Exception as error:
+            log_debug(f"[QT] Code skills window failed: {error}")
+
+    def handle_code_event(op: str, payload: Any) -> None:
+        nonlocal code_pending_files, code_show_archived, model, code_controller
+        if code_controller is None:
+            return
+        if op == "send":
+            if code_controller.is_busy:
+                return
+            prompt = str(payload or "")
+            files = list(code_pending_files)
+            if not prompt.strip() and not files:
+                return
+            service.code_op("clear_input")
+            code_pending_files.clear()
+            push_code_attachments()
+            code_controller.submit(prompt, files)
+        elif op == "stop":
+            code_controller.stop()
+        elif op == "attach_files":
+            for value in list(payload or []):
+                if str(value) not in code_pending_files:
+                    code_pending_files.append(str(value))
+            push_code_attachments()
+        elif op == "remove_attachment":
+            index = int(payload)
+            if 0 <= index < len(code_pending_files):
+                code_pending_files.pop(index)
+            push_code_attachments()
+        elif op == "clear_attachments":
+            code_pending_files.clear()
+            push_code_attachments()
+        elif op == "menu":
+            data = payload or {}
+            kind = str(data.get("kind") or "file")
+            show_dropdown(code_file_menu if kind == "file" else mode_menu, data.get("rects") or {})
+        elif op == "skills_open":
+            open_code_skills_dialog()
+        elif op == "settings_open":
+            open_settings_dialog()
+        elif op == "model_changed":
+            new_model = str(payload or "").strip()
+            if not new_model:
+                return
+            config = load_app_config()
+            current_id = str((code_controller.conv or {}).get("id") or "") or None
+            if config.get("share_chat_code_model", True):
+                model = new_model
+                save_app_config({"model": new_model, "code_model": new_model})
+            else:
+                save_app_config({"code_model": new_model})
+            code_controller.shutdown()
+            code_controller = None
+            service.code_op("models", {"models": list(COMMON_GEMINI_MODELS), "model": new_model})
+            switch_to_code(current_id)
+        elif op == "conversation_open":
+            code_controller.load_conversation(str(payload))
+        elif op == "new_project":
+            code_controller.new_project(str(payload))
+        elif op == "new_chat":
+            code_controller.new_chat()
+        elif op == "conversation_rename":
+            conv_id, title = payload
+            store.rename_conversation(str(conv_id), str(title))
+            current_id = str((code_controller.conv or {}).get("id") or "")
+            if current_id == str(conv_id):
+                code_controller.conv = store.load_conversation(current_id) or code_controller.conv
+            code_controller.refresh_state()
+        elif op == "conversation_status":
+            conv_id, status = payload
+            store.set_status(str(conv_id), str(status))
+            current_id = str((code_controller.conv or {}).get("id") or "") or None
+            if str(conv_id) == current_id and status == "archived":
+                code_controller.load_conversation(None)
+            else:
+                if current_id:
+                    code_controller.conv = store.load_conversation(current_id) or code_controller.conv
+                code_controller.refresh_state()
+        elif op == "conversation_delete":
+            conv_id = str(payload)
+            conversation = store.load_conversation(conv_id) or {}
+            if conversation.get("is_project"):
+                store.delete_project(conv_id)
+            else:
+                store.delete_conversation(conv_id)
+            current_id = str((code_controller.conv or {}).get("id") or "") or None
+            current_project_id = str((code_controller.conv or {}).get("project_id") or "")
+            if conv_id == current_id or (conversation.get("is_project") and current_project_id == conv_id):
+                code_controller.load_conversation(None)
+            else:
+                code_controller.refresh_state()
+        elif op == "archived_toggled":
+            code_show_archived = bool(payload)
+            code_controller.show_archived = code_show_archived
+            code_controller.refresh_state()
+        elif op == "browse_workspace":
+            code_controller.set_workspace(str(payload))
+        elif op == "add_reference":
+            code_controller.add_reference(str(payload))
+        elif op == "permission_changed":
+            code_controller.set_permission(str(payload))
+        elif op == "open_file":
+            code_controller.open_file(str(payload))
+        elif op == "save_file":
+            path, content, digest = payload
+            code_controller.save_file(str(path), str(content), digest)
+        elif op == "revert_file":
+            code_controller.open_file(str(payload))
+        elif op == "new_file":
+            code_controller.new_file(str(payload))
+        elif op == "new_folder":
+            code_controller.new_folder(str(payload))
+        elif op == "search_files":
+            code_controller.search_files(str(payload or ""))
+        elif op == "show_diff":
+            code_controller.show_diff(str(payload or ""))
+        elif op == "undo_change":
+            code_controller.undo_change(str(payload or "") or None)
+        elif op == "accept_change":
+            code_controller.accept_change(str(payload))
+        elif op == "reject_change":
+            code_controller.reject_change(str(payload))
+        elif op == "terminal_run":
+            code_controller.run_terminal(str(payload))
+        elif op == "terminal_stop":
+            code_controller.stop_terminal(str(payload or "") or None)
+        elif op == "exit":
+            code_controller.shutdown()
+            code_controller = None
+            switch_to_chat()
+        elif op == "ui_state":
+            save_app_config({"code_mode": dict(payload or {})})
+        elif op == "close":
+            log_debug("[CODE] Window hidden; session stays alive")
+        else:
+            log_debug(f"[CODE] Unknown op: {op}")
+
+    service.on_code_event(
+        lambda op, payload: root.after(0, lambda: handle_code_event(op, payload))
+    )
     service.on_chat_event(
         lambda op, payload: root.after(0, lambda: handle_chat_event(op, payload))
     )
@@ -2041,8 +2229,11 @@ def launch_chat_ui(
         apply_chat_conversation(recent_chats[0])
     else:
         start_new_chat()
-    service.chat_op("show")
-    service.chat_op("focus_input")
+    if start_mode == "code":
+        switch_to_code()
+    else:
+        service.chat_op("show")
+        service.chat_op("focus_input")
     root.mainloop()
 
 def friendly_error(error: Exception) -> str:
@@ -2205,16 +2396,14 @@ def main() -> int:
         active_code_model = arguments.model or get_code_model(app_config, model)
 
         if arguments.gui or arguments.codegui:
-            from ui_tk.code_gui import launch_coding_gui
-            launch_coding_gui(
+            launch_chat_ui(
                 client,
-                model=active_code_model,
+                active_code_model,
+                lang,
+                personality,
+                theme,
+                start_mode="code",
                 start_dir=arguments.workspace,
-                theme=theme,
-                debug=DEBUG_CONSOLE,
-                lang=lang,
-                settings=app_config.get("code_mode"),
-                accent_color=app_config.get("accent_color"),
             )
             return 0
         else:
@@ -2241,14 +2430,16 @@ def main() -> int:
             global _active_root, _active_hwnd
             service = get_qt_service()
             if service is not None:
+                if _ui_mode == "code":
+                    if service.code_raise():
+                        return
+                    service.code_op("show")
+                    service.code_op("focus_input")
+                    return
                 if service.chat_raise():
                     return
-                if _ui_mode != "code":
-                    service.chat_op("show")
-                    return
-                if _active_hwnd:
-                    bring_to_foreground(_active_hwnd)
-                    return
+                service.chat_op("show")
+                return
             if _active_root is not None:
                 try:
                     _active_root.deiconify()

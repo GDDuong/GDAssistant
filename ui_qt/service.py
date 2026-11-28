@@ -26,6 +26,7 @@ from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ui_qt.chat_window import ChatWindow
+from ui_qt.code_window import CodeWindow
 from ui_qt.menu import PopupMenu
 from ui_qt.motion import tick_interval_ms
 from ui_qt.overlay import VoiceBubble
@@ -47,8 +48,11 @@ class _Bridge(QObject):
     settingsRequested = Signal(dict, dict, str)
     skillsRequested = Signal(dict, dict, str)
     chatRequested = Signal(str, object)
+    codeRequested = Signal(str, object)
     noticeRequested = Signal(str, str, str)
     chatRaiseRequested = Signal()
+    codeRaiseRequested = Signal()
+    approvalRequested = Signal(str, str, object)
     wizardRequested = Signal(dict, object)
 
 
@@ -67,11 +71,13 @@ class QtUiService:
         self._settings_window = None
         self._skills_window = None
         self._chat_window = None
+        self._code_window = None
         self._menu_trigger_cb = None
         self._menu_closed_cb = None
         self._settings_saved_cb = None
         self._skills_changed_cb = None
         self._chat_event_cb = None
+        self._code_event_cb = None
         self._thread = threading.Thread(target=self._run, name="gd-qt-service", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=5.0)
@@ -94,8 +100,11 @@ class QtUiService:
         bridge.settingsRequested.connect(self._apply_settings)
         bridge.skillsRequested.connect(self._apply_skills)
         bridge.chatRequested.connect(self._apply_chat)
+        bridge.codeRequested.connect(self._apply_code)
         bridge.noticeRequested.connect(self._apply_notice)
         bridge.chatRaiseRequested.connect(self._apply_chat_raise)
+        bridge.codeRaiseRequested.connect(self._apply_code_raise)
+        bridge.approvalRequested.connect(self._apply_approval)
         bridge.wizardRequested.connect(self._apply_wizard)
         self._bridge = bridge
         bubble = VoiceBubble(reduced_motion=self._reduced_motion)
@@ -182,12 +191,15 @@ class QtUiService:
         if self._skills_window is not None:
             self._skills_window.close()
             self._skills_window.deleteLater()
+        parent = self._chat_window
+        if self._code_window is not None and self._code_window.isVisible():
+            parent = self._code_window
         window = SkillsWindow(
             values.get("skills") or [],
             values.get("active") or [],
             lang,
             palette,
-            parent=self._chat_window,
+            parent=parent,
         )
         window.setAttribute(Qt.WA_DeleteOnClose)
         window.skills_changed.connect(self._skills_changed)
@@ -258,10 +270,54 @@ class QtUiService:
         window.raise_()
         window.activateWindow()
 
+    def _apply_code(self, op: str, payload) -> None:
+        if self._code_window is None:
+            if op != "open":
+                return
+            data = payload if isinstance(payload, dict) else {}
+            window = CodeWindow(
+                data.get("palette") or {},
+                str(data.get("lang") or "en"),
+                opacity=float(data.get("opacity") or 0.93),
+                maximize_opaque=bool(data.get("maximize_opaque", True)),
+                reduced_motion=self._reduced_motion,
+                settings=data.get("settings") or {},
+            )
+            window.event.connect(self._code_forward)
+            self._code_window = window
+        self._code_window.apply_op(op, payload)
+
+    def _code_forward(self, op: str, payload) -> None:
+        if self._code_event_cb is not None:
+            self._code_event_cb(op, payload)
+
+    def _apply_code_raise(self) -> None:
+        window = self._code_window
+        if window is None:
+            return
+        if window.isMinimized():
+            window.showNormal()
+        window.raise_()
+        window.activateWindow()
+
+    def _apply_approval(self, title: str, details: str, completion: dict) -> None:
+        try:
+            parent = self._code_window if self._code_window is not None and self._code_window.isVisible() else self._chat_window
+            completion["value"] = QMessageBox.question(
+                parent,
+                title,
+                details,
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            ) == QMessageBox.Yes
+        finally:
+            completion["event"].set()
+
     def _apply_notice(self, title: str, text: str, level: str) -> None:
         parent = (
-            self._chat_window
-            if self._chat_window is not None and self._chat_window.isVisible()
+            self._code_window
+            if self._code_window is not None and self._code_window.isVisible()
+            else self._chat_window if self._chat_window is not None and self._chat_window.isVisible()
             else None
         )
         box = QMessageBox(parent)
@@ -349,6 +405,34 @@ class QtUiService:
         """Called (Qt thread) with every chat-window gesture: send/stop/mic/
         attach_files/menu/close/sidebar_* — the Tk side hops with root.after."""
         self._chat_event_cb = callback
+
+    def open_code_window(self, payload: dict) -> None:
+        self._ensure_running()
+        if self._bridge is not None:
+            self._bridge.codeRequested.emit("open", payload)
+
+    def code_op(self, op: str, payload=None) -> None:
+        if self._bridge is not None:
+            self._bridge.codeRequested.emit(op, payload)
+
+    def code_raise(self) -> bool:
+        window = self._code_window
+        if window is None or not window.isVisible():
+            return False
+        if self._bridge is not None:
+            self._bridge.codeRaiseRequested.emit()
+        return True
+
+    def on_code_event(self, callback) -> None:
+        self._code_event_cb = callback
+
+    def request_approval(self, title: str, details: str) -> bool:
+        self._ensure_running()
+        if self._bridge is None:
+            return False
+        completion: dict = {"event": threading.Event(), "value": False}
+        self._bridge.approvalRequested.emit(title, details, completion)
+        return bool(completion["value"]) if completion["event"].wait(timeout=300) else False
 
     def notice(self, title: str, text: str, level: str = "info") -> None:
         if self._bridge is not None:

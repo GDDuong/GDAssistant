@@ -358,6 +358,153 @@ def test_chat_bubble_widths():
     print(f"OK  short/multiline/wrapped user bubble widths ({path})")
 
 
+def test_code_window_render():
+    from PySide6.QtGui import QTextTable
+    from ui_qt.chat_window import COLLAPSE_MS
+    from ui_qt.code_window import CODE_RAIL_W, CodeWindow
+
+    app = QApplication.instance()
+    window = CodeWindow(get_theme("dark"), "en", settings={"activity_visible": True}, reduced_motion=True)
+    events: list[tuple[str, object]] = []
+    window.event.connect(lambda op, payload: events.append((op, payload)))
+    window.apply_op("open", {
+        "header": "Code Mode",
+        "models": ["gemini-3.5-flash-lite", "gemini-3.5-pro"],
+        "model": "gemini-3.5-flash-lite",
+    })
+    rows = [
+        {"id": "chat-1", "title": "Parser chat", "label": "Parser chat", "is_project": False},
+        {"id": "project-1", "title": "GD Assistant", "label": "GD Assistant", "is_project": True},
+        {"id": "chat-2", "title": "Qt work", "label": "Qt work", "is_project": False, "project_id": "project-1"},
+    ]
+    window.apply_op("state", {
+        "conversation": {"id": "chat-1", "messages": []},
+        "rows": rows,
+        "workspace": "D:/AI Assistant",
+        "permission": "project_autonomous",
+        "model": "gemini-3.5-flash-lite",
+        "settings": {"activity_visible": True},
+        "plan": {"request": "", "steps": [], "progress": 0.0},
+        "overview": "Python project",
+        "changes": [],
+        "busy": False,
+    })
+    window.apply_op("transcript", {"messages": [
+        {"role": "user", "content": "Fix the parser"},
+        {"role": "assistant", "content": "## Done\n- Fixed **parser**"},
+    ]})
+    window.setAttribute(Qt.WA_DontShowOnScreen)
+    window.resize(1100, 720)
+    window.show()
+    app.processEvents()
+
+    sections = [
+        window.sidebar.list.item(index).text()
+        for index in range(window.sidebar.list.count())
+        if window.sidebar.list.item(index).data(Qt.UserRole + 1) == "section"
+    ]
+    assert sections == ["CHATS", "PROJECTS"], sections
+    assert any("↳" in window.sidebar.list.item(index).text() for index in range(window.sidebar.list.count()))
+    assert window.right.tabs.count() == 5
+    assert window.mic_button.isHidden()
+    assert window.model_combo.isEnabled()
+    window.apply_op("open", {
+        "settings": {"activity_visible": False, "editor_font_size": 17, "tab_size": 8},
+    })
+    assert window.right.width() == 34
+    assert window.right.editor.font().pointSize() == 17
+    assert window.right.editor.tabStopDistance() == 8 * window.right.editor.fontMetrics().horizontalAdvance(" ")
+    window.apply_op("open", {"settings": {"activity_visible": True}})
+    assert window.right.width() == 336
+    window.apply_op("busy", {"busy": True})
+    assert not window.model_combo.isEnabled()
+    window.apply_op("busy", {"busy": False})
+    assert window.model_combo.isEnabled()
+    assert not window.transcript.document().find("Fixed").isNull()
+    assert any(isinstance(frame, QTextTable) for frame in window.transcript.document().rootFrame().childFrames())
+
+    window.sidebar.settings_button.click()
+    assert events[-1] == ("settings_open", None)
+    window.sidebar.toggle()
+    window.sidebar._collapse.setCurrentTime(COLLAPSE_MS)
+    app.processEvents()
+    assert window.sidebar.width() == CODE_RAIL_W
+    assert window.sidebar.settings_button.isVisible()
+    window.right.toggle()
+    window.right._collapse.setCurrentTime(COLLAPSE_MS)
+    app.processEvents()
+    assert window.right.width() == 34
+
+    window.input_box.setPlainText("Run the tests")
+    window._handle_send()
+    assert events[-1] == ("send", "Run the tests")
+
+    path = Path(tempfile.gettempdir()) / "gd_qt_code_collapsed.png"
+    assert window.grab().save(str(path))
+    window.right.set_editor({"path": "old.py", "content": "old", "hash": "old"})
+    window.right.append_activity("old activity")
+    window.right.append_terminal({"session_id": "old", "text": "old output", "status": "running"})
+    window.apply_op("state", {
+        "conversation": {"id": "chat-2", "messages": []},
+        "rows": rows,
+        "workspace": "D:/Other",
+        "has_project": True,
+        "permission": "project_autonomous",
+        "model": "gemini-3.5-flash-lite",
+        "plan": {"steps": [], "progress": 0.0},
+        "changes": [],
+    })
+    assert window.right.editor.toPlainText() == ""
+    assert window.right.log.toPlainText() == ""
+    assert window.right.terminal_output.toPlainText() == ""
+    window.close()
+    print(f"OK  Qt Code shell + grouped sidebar + persistent Settings + collapse rails ({path})")
+
+
+def test_code_window_themes():
+    from ui_qt.code_window import CodeWindow
+
+    app = QApplication.instance()
+    for theme_name in ("dark", "light", "oled"):
+        for lang in ("en", "vi"):
+            window = CodeWindow(
+                get_theme(theme_name), lang,
+                settings={"activity_visible": True, "editor_font_size": 13, "tab_size": 2},
+                reduced_motion=True,
+            )
+            window.apply_op("open", {
+                "header": "Code Mode",
+                "models": ["gemini-3.5-flash-lite", "gemini-3.5-pro"],
+                "model": "gemini-3.5-flash-lite",
+            })
+            window.apply_op("state", {
+                "conversation": {"id": "code-1", "messages": []},
+                "rows": [{"id": "code-1", "title": "Code chat", "is_project": False}],
+                "workspace": "D:/AI Assistant",
+                "has_project": True,
+                "permission": "project_autonomous",
+                "model": "gemini-3.5-flash-lite",
+                "plan": {"steps": [], "progress": 0.0},
+                "overview": "Python project",
+                "changes": [],
+            })
+            window.apply_op("transcript", {"messages": [
+                {"role": "user", "content": "Fix the parser"},
+                {"role": "assistant", "content": "## Done\n- Fixed **parser**"},
+            ]})
+            window.setAttribute(Qt.WA_DontShowOnScreen)
+            window.resize(1100, 720)
+            window.show()
+            app.processEvents()
+            assert window.right.tabs.count() == 5
+            assert window.right.editor.font().pointSize() == 13
+            assert window.right.editor.tabStopDistance() == 2 * window.right.editor.fontMetrics().horizontalAdvance(" ")
+            path = Path(tempfile.gettempdir()) / f"gd_qt_code_{theme_name}_{lang}.png"
+            assert window.grab().save(str(path))
+            window.close()
+    print("OK  Code Mode renders in Dark/Light/OLED and English/Vietnamese")
+
+
 def test_chat_page_transition():
     import time
 
@@ -1192,6 +1339,157 @@ def test_lazy_new_chat():
     print("OK  New Chat stays on Home + first message creates a titled conversation with Skills")
 
 
+def test_code_launch_wiring():
+    import tkinter as tk
+
+    import gd_core.code_controller as controller_module
+    import main
+    from gd_core.conversations import ConversationStore
+
+    class FakeService:
+        def __init__(self):
+            self.ops = []
+            self.chat_ops = []
+            self.menus = []
+            self.code_event = None
+            self.code_open = None
+
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: None
+
+        def open_chat_window(self, payload):
+            self.chat_ops.append(("open", payload))
+
+        def chat_op(self, op, payload=None):
+            self.chat_ops.append((op, payload))
+
+        def open_code_window(self, payload):
+            self.code_open = payload
+            self.ops.append(("open", payload))
+
+        def code_op(self, op, payload=None):
+            self.ops.append((op, payload))
+
+        def on_code_event(self, callback):
+            self.code_event = callback
+
+        def show_menu(self, items, _palette):
+            self.menus.append(items)
+
+    class DummyThread:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    original_service = main.get_qt_service
+    original_store = main.ConversationStore
+    original_thread = main.threading.Thread
+    original_mainloop = tk.Tk.mainloop
+    original_config = main.load_app_config
+    original_hotkey = main.register_hotkey
+    original_controller = controller_module.CodeModeController
+    original_mode = main._ui_mode
+    controllers = []
+
+    class TrackingController(original_controller):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            controllers.append(self)
+
+    with tempfile.TemporaryDirectory(prefix="gd_code_launch_") as folder:
+        project = Path(folder) / "project"
+        project.mkdir()
+        attachment = project / "notes.txt"
+        attachment.write_text("notes", encoding="utf-8")
+        store = ConversationStore(Path(folder) / "history")
+        service = FakeService()
+        config = dict(
+            original_config(),
+            wake_word_enabled=False,
+            voice_orb_enabled=False,
+            share_chat_code_model=False,
+            code_model="gemini-3.5-pro",
+            code_mode={"auto_index": False},
+        )
+        try:
+            main.get_qt_service = lambda: service
+            main.ConversationStore = lambda: store
+            main.threading.Thread = DummyThread
+            main.register_hotkey = lambda *_args: True
+            main.load_app_config = lambda: dict(config)
+            tk.Tk.mainloop = lambda _self: None
+            controller_module.CodeModeController = TrackingController
+            main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en", start_mode="code", start_dir=str(project))
+
+            assert main._ui_mode == "code"
+            assert service.code_open["model"] == "gemini-3.5-pro"
+            conversations = store.list_conversations("code")
+            assert len(conversations) == 1, "Code startup must not create a duplicate empty chat"
+            assert conversations[0]["is_project"] is True
+            assert any(op == "state" for op, _payload in service.ops)
+            assert any(op == "transcript" for op, _payload in service.ops)
+            assert any(op == "files" for op, _payload in service.ops)
+
+            scheduled = []
+            main._active_root.after = lambda _delay, callback: scheduled.append(callback)
+
+            def run_pending():
+                while scheduled:
+                    scheduled.pop(0)()
+
+            service.code_event("attach_files", [str(attachment)])
+            run_pending()
+            assert service.ops[-1] == ("attachments", {"paths": [str(attachment)]})
+
+            service.code_event("menu", {"kind": "file", "rects": {}})
+            run_pending()
+            assert service.menus[-1][0]["label"] == get_text("menu_settings", "en")
+            assert service.menus[-1][1]["label"] == get_text("skills_title", "en")
+
+            archived = store.create_conversation("code", title="Archived", is_project=False)
+            store.set_status(archived["id"], "archived")
+            transcript_count = sum(op == "transcript" for op, _payload in service.ops)
+            service.code_event("archived_toggled", True)
+            run_pending()
+            state = next(payload for op, payload in reversed(service.ops) if op == "state")
+            assert archived["id"] in {row["id"] for row in state["rows"]}
+            assert sum(op == "transcript" for op, _payload in service.ops) == transcript_count
+
+            current_id = controllers[0].conv["id"]
+            service.code_event("conversation_rename", (current_id, "Renamed project"))
+            run_pending()
+            assert controllers[0].conv["title"] == "Renamed project"
+            assert sum(op == "transcript" for op, _payload in service.ops) == transcript_count
+
+            service.code_event("send", "/status")
+            run_pending()
+            assert ("clear_input", None) in service.ops
+            assert ("attachments", {"paths": []}) in service.ops
+            assert any(op == "append" and payload["role"] == "system" for op, payload in service.ops)
+
+            service.code_event("new_chat", None)
+            run_pending()
+            assert controllers[0].conv["project_id"] == current_id
+            assert controllers[0].conv["workspace"] == str(project.resolve())
+        finally:
+            for controller in controllers:
+                controller.shutdown()
+            main.get_qt_service = original_service
+            main.ConversationStore = original_store
+            main.threading.Thread = original_thread
+            main.register_hotkey = original_hotkey
+            main.load_app_config = original_config
+            tk.Tk.mainloop = original_mainloop
+            controller_module.CodeModeController = original_controller
+            main._ui_mode = original_mode
+            if main._active_root is not None:
+                main._active_root.destroy()
+                main._active_root = None
+    print("OK  Code Mode startup + attachments + Settings-first menu + session events")
+
+
 def test_service_module():
     import inspect
 
@@ -1200,6 +1498,7 @@ def test_service_module():
     for method in (
         "show_menu", "open_settings", "on_menu_trigger", "on_menu_closed", "on_settings_saved",
         "open_chat_window", "chat_op", "chat_raise", "on_chat_event", "notice",
+        "open_code_window", "code_op", "code_raise", "on_code_event", "request_approval",
         "open_skills", "on_skills_changed",
     ):
         assert callable(getattr(QtUiService, method)), method
@@ -1222,6 +1521,8 @@ def run() -> None:
     test_chat_home_and_model()
     test_chat_window_render()
     test_chat_bubble_widths()
+    test_code_window_render()
+    test_code_window_themes()
     test_chat_page_transition()
     test_chat_composer_resize()
     test_chat_skills_and_mentions()
@@ -1236,6 +1537,7 @@ def run() -> None:
     test_menu_descriptors()
     test_launch_chat_ui_smoke()
     test_lazy_new_chat()
+    test_code_launch_wiring()
     test_service_module()
     print("Qt smoke checks passed")
 
