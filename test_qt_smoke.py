@@ -1490,6 +1490,31 @@ def test_code_launch_wiring():
     print("OK  Code Mode startup + attachments + Settings-first menu + session events")
 
 
+def test_file_approval():
+    from threading import Event
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from PySide6.QtWidgets import QMessageBox
+    from ui_qt.service import QtUiService
+
+    service = SimpleNamespace(_code_window=None, _chat_window=None)
+    diff = "--- a/x.py\n+++ b/x.py\n-<old>\n+<new>\n"
+    for choice in (QMessageBox.No, QMessageBox.Yes):
+        completion = {"event": Event()}
+
+        def inspect_dialog(box):
+            assert box.textFormat() == Qt.PlainText and box.text() == "x.py"
+            assert box.detailedText() == diff
+            assert box.defaultButton() == box.button(QMessageBox.No)
+            return choice
+
+        with patch.object(QMessageBox, "exec", inspect_dialog):
+            QtUiService._apply_approval(service, "File change: edit_file", "x.py\n\n" + diff, completion)
+        assert completion["event"].is_set()
+        assert completion["value"] == (choice == QMessageBox.Yes)
+    print("OK  Qt file approval and rejection")
+
+
 def test_service_module():
     import inspect
 
@@ -1534,11 +1559,16 @@ def run() -> None:
     test_wizard()
     test_orb_motion()
     test_skills_window()
+    test_service_module()
+    test_file_approval()
+    print("Qt widget and service checks passed")
+    if "--qt-only" in sys.argv:
+        print("SKIP  4 Tk-dependent launch and menu checks (--qt-only)")
+        return
     test_menu_descriptors()
     test_launch_chat_ui_smoke()
     test_lazy_new_chat()
     test_code_launch_wiring()
-    test_service_module()
     print("Qt smoke checks passed")
 
 

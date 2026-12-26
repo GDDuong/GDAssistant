@@ -70,6 +70,7 @@ def configure_code_mode(
     task_id: str = "default",
     checkpoints=None,
     plan=None,
+    workspace_terminals: dict[Path, TerminalManager] | None = None,
 ) -> ToolContext:
     global _settings, _policy, _terminals, _context, _registry, CURRENT_WORKSPACE, _workspace
     _settings = dict(settings or {})
@@ -86,7 +87,9 @@ def configure_code_mode(
         approval_callback=approval_callback,
         approved_patterns=list(_settings.get("approved_patterns") or []),
     )
-    if _settings.get("fresh_terminals", False):
+    if workspace_terminals is not None:
+        _terminals = workspace_terminals.setdefault(_workspace.root, TerminalManager())
+    elif _settings.get("fresh_terminals", False) or (_context and _context.workspace.root != _workspace.root):
         _terminals = TerminalManager()
     _context = ToolContext(_workspace, _terminals, _policy, task_id, event_callback, checkpoints, plan)
     _registry, _context = _build_registry()
@@ -136,6 +139,7 @@ def _run_command(args: dict[str, Any], context: ToolContext) -> dict[str, Any]:
         int(args.get("timeout_sec", 120)),
         args=args.get("args"),
         policy=context.policy,
+        stop_event=context.stop_event,
         on_output=lambda sid, text: _terminal_output(context, sid, text),
         shell=args.get("shell"),
     )
@@ -169,7 +173,7 @@ def _build_registry() -> tuple[ToolRegistry, ToolContext]:
     add("start_terminal", "Start a long-running command and return its session ID.", {"command": _string("Command string."), "args": {"type": "array", "items": {"type": "string"}}, "timeout_sec": _integer("Timeout in seconds.", 300)}, lambda a, c: _start_terminal(a, c), "execute", ["command"])
     add("read_terminal_output", "Read current output and status for a terminal session.", {"session_id": _string("Terminal session ID.")}, lambda a, c: c.terminals.read_output(a["session_id"]), required=["session_id"])
     add("stop_terminal", "Terminate a running terminal process and its children.", {"session_id": _string("Terminal session ID.")}, lambda a, c: c.terminals.stop(a["session_id"]), "destructive", ["session_id"])
-    add("git_status", "Show Git working-tree status when the project is a Git repository.", {}, lambda a, c: c.terminals.run("git status --short", c.workspace.root, 20, policy=c.policy), "execute")
+    add("git_status", "Show Git working-tree status when the project is a Git repository.", {}, lambda a, c: c.terminals.run("git status --short", c.workspace.root, 20, policy=c.policy, stop_event=c.stop_event), "execute")
     add("create_plan", "Create or replace the visible task plan for a substantial request.", {"request": _string("User request."), "steps": {"type": "array", "items": {"type": "string"}, "description": "Ordered implementation steps."}}, lambda a, c: _create_plan(a, c), required=["request", "steps"])
     add("update_plan", "Update one plan step's status or note.", {"step": _integer("One-based step number.", 1), "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "failed", "blocked"]}, "note": _string("Optional progress note.")}, lambda a, c: _update_plan(a, c), required=["step", "status"])
     add("record_decision", "Record an important implementation decision in the task checkpoint.", {"decision": _string("Concise decision and reason.")}, lambda a, c: _record_decision(a, c), required=["decision"])
@@ -198,6 +202,7 @@ def _start_terminal(args: dict[str, Any], context: ToolContext) -> dict[str, Any
     return context.terminals.start(
         args["command"], context.workspace.root, int(args.get("timeout_sec", 300)),
         args=args.get("args"), policy=context.policy,
+        stop_event=context.stop_event,
         on_output=lambda sid, text: _terminal_output(context, sid, text),
     )
 

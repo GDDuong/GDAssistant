@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+from pathlib import Path
 from typing import Any
 
 from gd_core.code_agent import CodeAgentSession
@@ -18,7 +19,6 @@ def launch_coding_cli(client, model="gemini-3.5-flash-lite", start_dir=None, deb
     config = normalize_code_settings(settings)
     workspace = start_dir or config.get("default_project_dir")
     task_id = f"cli_{os.getpid()}"
-    plan = TaskPlan()
     stop_event = threading.Event()
 
     def event(event_data):
@@ -31,14 +31,25 @@ def launch_coding_cli(client, model="gemini-3.5-flash-lite", start_dir=None, deb
         except (EOFError, KeyboardInterrupt):
             return False
 
-    context = configure_code_mode(workspace, config, approval_callback=approve, event_callback=event, task_id=task_id, plan=plan)
-    checkpoints = CheckpointStore(context.workspace.root, config.get("checkpoint_retention", 20))
-    context.checkpoints = checkpoints
-    session = CodeAgentSession(
-        client, model=model, on_status=lambda message: print(f"[*] {message}", flush=True), debug=debug,
-        settings=config, registry=get_registry(), context=context, on_event=event,
-        task_id=task_id, checkpoints=checkpoints, plan=plan, approval_callback=approve,
-    )
+    sessions = {}
+
+    def project_session(path, selected_model):
+        root = Path(path).expanduser().resolve()
+        if root not in sessions:
+            plan = TaskPlan()
+            checkpoints = CheckpointStore(root, config.get("checkpoint_retention", 20))
+            context = configure_code_mode(str(root), {**config, "fresh_terminals": True},
+                                          approval_callback=approve, event_callback=event,
+                                          task_id=task_id, plan=plan, checkpoints=checkpoints)
+            sessions[root] = CodeAgentSession(
+                client, model=selected_model, on_status=lambda message: print(f"[*] {message}", flush=True),
+                debug=debug, settings=config, registry=get_registry(), context=context, on_event=event,
+                task_id=task_id, checkpoints=checkpoints, plan=plan, approval_callback=approve,
+            )
+        return sessions[root]
+
+    session = project_session(workspace, model)
+    context = session.context
     router = CodeCommandRouter(session, lang)
 
     print("\n" + "=" * 72)
@@ -48,15 +59,6 @@ def launch_coding_cli(client, model="gemini-3.5-flash-lite", start_dir=None, deb
     print(" Commands: /plan /status /context /continue /explain /review /audit /refactor /debug /stop")
     print(" Minecraft: /mod-info /mod-build /mod-test /mod-run /mod-debug /mod-deps /mod-mappings /mod-audit")
     print("=" * 72 + "\n")
-
-    def rebind_workspace(path):
-        nonlocal context, checkpoints
-        context = configure_code_mode(path, config, approval_callback=approve, event_callback=event, task_id=task_id, plan=plan)
-        checkpoints = CheckpointStore(context.workspace.root, config.get("checkpoint_retention", 20))
-        context.checkpoints = checkpoints
-        session.context = context
-        session.checkpoints = checkpoints
-        session.rebuild_config()
 
     while True:
         try:
@@ -74,7 +76,10 @@ def launch_coding_cli(client, model="gemini-3.5-flash-lite", start_dir=None, deb
                 if result.action == "workspace":
                     path = result.payload.get("path")
                     if path and os.path.isdir(path):
-                        rebind_workspace(path)
+                        session = project_session(path, session.model)
+                        context = session.context
+                        router = CodeCommandRouter(session, lang)
+                        session.rebuild_config()
                         print(get_text("code_cli_workspace_changed", lang).format(workspace=context.workspace.root))
                     else:
                         print(get_text("code_cli_directory_missing", lang).format(path=path or ""))
@@ -102,4 +107,5 @@ def launch_coding_cli(client, model="gemini-3.5-flash-lite", start_dir=None, deb
             print(f"\n{get_text('code_cli_aborted', lang)}")
         except (EOFError, KeyboardInterrupt):
             break
-    context.terminals.close()
+    for project in sessions.values():
+        project.context.terminals.close()

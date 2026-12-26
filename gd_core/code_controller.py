@@ -70,6 +70,7 @@ class CodeModeController:
         self.registry = None
         self.router: CodeCommandRouter | None = None
         self.terminals = None
+        self._workspace_terminals = {}
         self.editor_path: Path | None = None
         self._overview = ""
         self._init_conversation(conversation_id)
@@ -119,7 +120,7 @@ class CodeModeController:
         try:
             return bool(self.approval_callback(title, details))
         except Exception as exc:
-            self._post(lambda: self._fail(f"{title}: {exc}"))
+            self._post(lambda error=str(exc): self._fail(f"{title}: {error}"))
             return False
 
     # -------------------------------------------------------------- configuration
@@ -163,6 +164,7 @@ class CodeModeController:
             approval_callback=self.request_approval,
             event_callback=self._queue_core_event,
             task_id=self.conv["id"] if self.conv else "project",
+            workspace_terminals=self._workspace_terminals,
             checkpoints=self.checkpoints,
             plan=self.plan,
         )
@@ -729,6 +731,8 @@ class CodeModeController:
     def _emit_terminal(self, session_id: str, text: str = "", result=None, status: str | None = None) -> None:
         manager = self.context.terminals
         session = manager.sessions.get(session_id) if session_id else None
+        if session_id and session is None:
+            return  # Late output from a different workspace.
         if session is not None:
             status = status or session.status
             running = session.exit_code is None
@@ -762,6 +766,8 @@ class CodeModeController:
             self._terminal_polls.pop(session_id, None)
 
         def apply() -> None:
+            if manager is not self.terminals:
+                return
             result = manager.read_output(session_id)
             if result.get("status") != "SUCCESS":
                 self._fail(result.get("message", "Could not read terminal output."))
@@ -773,6 +779,8 @@ class CodeModeController:
         self._post(apply)
 
     def _terminal_started(self, manager, result: dict[str, Any]) -> None:
+        if manager is not self.terminals:
+            return
         if result.get("status") == "SUCCESS":
             session_id = result["session_id"]
             self._emit_terminal(session_id)
@@ -844,4 +852,5 @@ class CodeModeController:
             self._terminal_polls.clear()
         for timer in timers:
             timer.cancel()
-        self.terminals.stop_all()
+        for manager in self._workspace_terminals.values():
+            manager.stop_all()

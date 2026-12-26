@@ -1,0 +1,91 @@
+# GD Assistant — Testing (branch `qt`)
+
+## P0 verification on 2026-12-26
+
+Windows, Python 3.14.7, PySide6 6.11.2, google-genai 2.22.0, Tcl/Tk 9.0.4. Run the scripts as separate processes. The project uses plain Python scripts and unittest. The table records the final run against the working tree on `qt` at `21da35d`, with temporary data directories and disposable projects. All seven offline scripts passed, with 82 checks and zero skips. The last command sends a synthetic project to Gemini and uses API quota. It is opt-in.
+
+| Command | Result | Coverage |
+| --- | --- | --- |
+| `python -B test_code_reliability.py` | 22 passed | Real SDK types with scripted responses, signed sequential and parallel rounds, fallback, resume, API errors, resolved approvals, damaged snapshots, CLI and terminal isolation, cancellation and read-only restrictions |
+| `python -B test_code_mode.py` | 14 passed | Workspace, project detection, indexing, agent, terminal and settings |
+| `python -B test_code_controller_smoke.py` | 1 passed | Controller operations, conversation persistence, permission callback, real subprocess and failure handling |
+| `python -B test_config_smoke.py` | 5 passed | Strict schema and default values, JSON round trips, API key isolation and overrides |
+| `python -B test_skills.py` | 8 passed | Skills, history and Chat mentions |
+| `python -B test_qt_smoke.py` | 27 passed | 23 Qt widget/service checks including the file approval dialog, plus four Tk-dependent menu and startup checks |
+| `python -B test_legacy_tk.py` | 5 passed | Legacy panel and skill widgets, split from the core suite |
+| `python -B test_gemini_live.py --live` | Passed live | gemini-3.5-flash-lite used list_files, read_file and read_file in three rounds. All succeeded. The answer identified total and 6. The completed checkpoint contained four signed parts. |
+
+Only sequential analysis ran against the API. Both follow-up live runs completed with the same three successful calls and four signed parts. The offline suite scripts model replies and approval decisions, using the real registry, files, subprocesses and checkpoints. It verifies per-file decisions, byte-for-byte undo with CRLF and no trailing newline, grouped parallel results, and cancellation during streaming, approval and command execution. Controller smoke checks also cover late output after a workspace switch and failed approval callbacks.
+
+### Environment and reproduction
+
+- Native Windows Qt passed. The offscreen plugin failed the chat bubble width ordering assertion. Keep the assertion and use `QT_QPA_PLATFORM=windows` for the full suite.
+- The default Python process could import tkinter but failed to create a root because it could not find `init.tcl`. Both installed Tcl DLLs contain their matching libraries as ZIP resources. The final run used a temporary extraction and process-local variables only. This also matters to the Qt launcher, which still constructs a Tk root. Verify clean-machine startup before release.
+- To repeat that workaround for this Python installation in PowerShell, run the following in the same shell as the tests. It leaves the installation unchanged.
+
+```powershell
+$env:QT_QPA_PLATFORM = 'windows'
+$runtime = Join-Path $env:TEMP ("gd-tcl-" + [guid]::NewGuid())
+python -B -c "import pathlib,sys,zipfile; dlls=pathlib.Path(sys.base_prefix)/'DLLs'; [zipfile.ZipFile(dlls/name).extractall(sys.argv[1]) for name in ('tcl90.dll','tcl9tk90.dll')]" $runtime
+$env:TCL_LIBRARY = Join-Path $runtime 'tcl_library'
+$env:TK_LIBRARY = Join-Path $runtime 'tk_library'
+```
+
+- Without Tk, `python -B test_qt_smoke.py --qt-only` explicitly omits four integration checks. Run the full command for launch coverage. The separate legacy script reports Tk initialization failures as skips.
+- In the initial pre-fix probe, the checkout answered the live request but left its JSON checkpoint at running. The historical HTTP missing-signature rejection did not recur. Offline comparisons reproduced dropped signed parts, changed order and incomplete response IDs. An early disposable harness also hit Windows file locking on temporary-directory cleanup. The new test avoids changing the process directory and exited cleanly.
+
+## Earlier handover (historical results below)
+
+## 1. Structure
+
+There is **no pytest** installed on the dev machine and no `conftest.py`/CI harness in this repo. Tests are standalone scripts, each runnable directly and via `unittest` where they use `TestCase`. Each has an `if __name__ == "__main__"` runner (except the unittest-style ones which use `unittest.main()`).
+
+| File | Covers | Style |
+| --- | --- | --- |
+| `test_skills.py` | SkillManager discovery/create/render, code-agent skill injection | unittest (8 cases) |
+| `test_code_mode.py` | Workspace sandbox, CRUD, snapshots/undo, ignore+index, symlink escape guard, plus Tk CodeAgentPanel UiTests | unittest (19 cases) |
+| `test_code_controller_smoke.py` | End-to-end `CodeModeController` with a fake provider (state, CRUD, diff accept/reject, commands, terminal, failure path, archived toggle) | script |
+| `test_config_smoke.py` | `config.json` / `api.json` round-trip + isolation against a temp APPDATA | script |
+| `test_qt_smoke.py` | Qt UI: opacity/maximize, native caption, toggle paint, wizard walk, orb/reduced-motion, skills manager, menu, launch wiring, chat+code startup | script (GUI; writes temp PNGs) |
+
+## 2. Commands
+
+From the repo root, run each suite directly:
+
+```bash
+python test_skills.py
+python test_code_mode.py
+python test_config_smoke.py
+python test_code_controller_smoke.py
+python test_qt_smoke.py
+```
+
+Notes:
+- `test_qt_smoke.py` needs a Windows display/Qt context; it passes on this desktop session and writes screenshots under `%TEMP%`.
+- `test_config_smoke.py` sandboxes `APPDATA` to a temp dir **before** importing `main`, so it does not touch real user data.
+- `timeout` from Git Bash cannot resolve `python`; run `python <file>` directly (or use the full interpreter path).
+
+## 3. Results — this handover (Python 3.14.7, PySide6 6.11.2)
+
+| Suite | Result |
+| --- | --- |
+| `test_skills.py` | PASS — `Ran 8 tests ... OK` |
+| `test_code_mode.py` | PASS — `Ran 19 tests ... OK` |
+| `test_code_controller_smoke.py` | PASS — `CodeModeController smoke ok` |
+| `test_qt_smoke.py` | PASS — all checks incl. "orb ... reduced motion", "Code Mode startup + attachments + Settings-first menu + session events", "service module exposes the menu + settings API" |
+| `test_config_smoke.py` | **FAIL** — see §4 |
+
+## 4. Known failure (pre-existing, environment/test drift — not from recent changes)
+
+`test_config_smoke.py::test_api_key_round_trip_strips_and_isolates` aborts with `AssertionError: api key leaked into config` at line 54 (`set(main.load_app_config()) == CONFIG_KEYS`).
+
+Root cause: the test's hardcoded `CONFIG_KEYS` (test_config_smoke.py:19-23) omits keys that `main.load_app_config()` (main.py:478-494) now seeds — `accent_color`, `voice_orb_enabled`, `window_opacity`, `maximize_opaque`. The equality assertion therefore fails. This is **test/code drift**, not a secret leak: `save_api_key` writes only `gemini_api_key` to a separate `api.json`, and no API key appears in `config.json`. It reproduces identically with the recent `main.py` reduced-motion change stashed, confirming it is unrelated to and predates those edits.
+
+**Not fixed here** because this handover must not modify application code or tests merely to make them pass. Correct fix (when authorized): update `CONFIG_KEYS` in `test_config_smoke.py` to the current default set, or change the assertion to a `CONFIG_KEYS <= set(load_app_config())` subset check. The first test (`test_defaults_without_files`) shares the same assertion and would fail too; the suite aborts before reaching it because `__main__` runs alphabetically-sorted tests.
+
+## 5. Missing coverage / gaps
+
+- No automated test asserts the packaged `.exe` launches (build not run this handover).
+- `test_code_mode.py` still exercises the legacy Tk `CodeAgentPanel` (`ui_tk/code_gui.py`), which is dead at runtime on `qt` — test signal partly targets superseded code. Retargeting those UiTests onto `CodeModeController`/`CodeWindow` is a worthwhile but separate task.
+- Reduced-motion path is smoke-checked via `test_qt_smoke.py`'s "reduced motion" case, but `_system_reduced_motion()`'s OS-read behavior is not unit-tested (it depends on live OS animation settings).
+- Provider-swap (non-Gemini) has no test, since only one provider exists.

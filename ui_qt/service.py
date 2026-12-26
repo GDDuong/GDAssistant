@@ -303,13 +303,17 @@ class QtUiService:
     def _apply_approval(self, title: str, details: str, completion: dict) -> None:
         try:
             parent = self._code_window if self._code_window is not None and self._code_window.isVisible() else self._chat_window
-            completion["value"] = QMessageBox.question(
-                parent,
-                title,
-                details,
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            ) == QMessageBox.Yes
+            box = QMessageBox(parent)
+            box.setWindowTitle(title)
+            box.setIcon(QMessageBox.Question)
+            box.setTextFormat(Qt.PlainText)
+            target, _, diff = details.partition("\n\n") if title.startswith("File change:") else (details, "", "")
+            box.setText(target)
+            if diff:
+                box.setDetailedText(diff)
+            box.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+            box.setDefaultButton(QMessageBox.No)
+            completion["value"] = box.exec() == QMessageBox.Yes
         finally:
             completion["event"].set()
 

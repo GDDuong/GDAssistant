@@ -27,6 +27,7 @@ class ToolContext:
     checkpoints: Any = None
     plan: Any = None
     decisions: list[str] = field(default_factory=list)
+    stop_event: Any = None
 
     def emit(self, event: dict[str, Any]) -> None:
         if self.event_callback is not None:
@@ -68,7 +69,13 @@ class ToolRegistry:
         error = self._validate(spec, args)
         if error:
             return {"status": "FAILURE", "message": error}
-        if not self._authorize(spec, args, context):
+        try:
+            allowed = self._authorize(spec, args, context)
+        except (ValueError, OSError) as exc:
+            return {"status": "FAILURE", "message": str(exc)}
+        if context.stop_event is not None and context.stop_event.is_set():
+            return {"status": "FAILURE", "message": "Stopped by user."}
+        if not allowed:
             return {"status": "FAILURE", "message": f"Permission denied for {name}."}
 
         fingerprint = hashlib.sha256(
@@ -97,8 +104,12 @@ class ToolRegistry:
     @staticmethod
     def _validate(spec: ToolSpec, args: dict[str, Any]) -> str | None:
         schema = spec.parameters or {}
+        if "properties" in schema:
+            for key in args:
+                if key not in schema["properties"]:
+                    return f"Unexpected argument '{key}' for {spec.name}."
         for key in schema.get("required", []):
-            if key not in args:
+            if key not in args or args[key] is None:
                 return f"Missing required argument '{key}' for {spec.name}."
         expected_types = {
             "string": str,
@@ -127,11 +138,36 @@ class ToolRegistry:
             return spec.permission == "read"
         if spec.permission == "read":
             return True
-        target = str(args.get("file_path") or args.get("path") or args.get("command") or "")
-        if policy.is_preapproved(spec.permission, target):
+        target = str(args.get("file_path") or args.get("relative_path") or args.get("path")
+                     or args.get("command") or args.get("change_id") or args.get("session_id") or "")
+        if args.get("source_path"):
+            from pathlib import Path
+            source = context.workspace.safe_path(args["source_path"])
+            new_path = (args["destination_path"] if "destination_path" in args
+                        else Path(args["source_path"]).with_name(args["new_name"]))
+            destination = context.workspace.safe_path(new_path)
+            # A wildcard matching the source alone cannot approve the destination.
+            targets = [context.workspace.relative(source), context.workspace.relative(destination)]
+            target = " -> ".join(targets)
+        elif "file_path" in args or "relative_path" in args:
+            path = context.workspace.safe_path(target)
+            target = context.workspace.relative(path)
+            targets = [target]
+        else:
+            targets = [target]
+        if all(policy.is_preapproved(spec.permission, item) for item in targets):
             return True
         if spec.permission == "destructive":
             return policy.approve(f"Destructive action: {spec.name}", target)
         if spec.permission == "write" and policy.mode == "supervised":
-            return policy.approve(f"File change: {spec.name}", target)
+            title = f"File change: {spec.name}"
+            if spec.name in {"write_file", "create_file", "edit_file"}:
+                path, before, diff = context.workspace.preview_write(spec.name, args)
+                if not policy.approve(title, f"{target}\n\n{diff}"):
+                    return False
+                if (context.workspace.safe_path(args["file_path"]) != path
+                        or (path.read_bytes() if path.exists() else None) != before):
+                    raise ValueError("File changed during approval; write refused.")
+                return True
+            return policy.approve(title, target)
         return True

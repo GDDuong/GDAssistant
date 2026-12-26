@@ -145,6 +145,24 @@ def test_code_controller_smoke():
                 assert approvals
                 assert any("terminal-ok" in payload.get("text", "") for payload in ops.matching("terminal"))
 
+                previous = controller.terminals
+                sid = next(iter(previous.sessions))
+                controller.set_workspace(str(root))
+                assert controller.terminals.read_output(sid)["status"] == "FAILURE"
+                count = len(ops.matching("terminal"))
+                controller._emit_terminal(sid, "late output")
+                assert len(ops.matching("terminal")) == count
+                controller.set_workspace(str(other))
+                assert controller.terminals is previous
+                assert "terminal-ok" in controller.terminals.read_output(sid)["output"]
+
+                def broken_approval(*_):
+                    raise RuntimeError("dialog unavailable")
+
+                controller.approval_callback = broken_approval
+                assert not controller.request_approval("Write", "notes.txt")
+                drain_until(lambda: any("dialog unavailable" in p["text"] for p in ops.matching("activity")))
+
                 controller.submit("/exit")
                 assert ops.matching("exit")
             finally:

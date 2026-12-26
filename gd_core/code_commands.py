@@ -69,7 +69,13 @@ class CodeCommandRouter:
                 return CommandResult(text=self._t("code_cmd_no_checkpoint"))
             self.session.resume_checkpoint(checkpoint)
             pending = checkpoint.get("pending_steps") or []
-            return CommandResult(prompt="Continue the interrupted task from its checkpoint. Re-read the relevant files before changing anything.\nPending steps:\n" + "\n".join(f"- {step}" for step in pending))
+            return CommandResult(
+                prompt="Continue the interrupted task from its checkpoint. Re-read the relevant files "
+                       "before changing anything.\nPending steps:\n" + "\n".join(f"- {step}" for step in pending),
+                # Old checkpoints did not record whether the task allowed edits.
+                read_only=bool(checkpoint.get("read_only", True)),
+                plan_only=bool(checkpoint.get("plan_only", False)),
+            )
         if command in {"/explain", "/debug", "/review", "/refactor", "/audit"}:
             scope = argument or "the current project"
             prompts = {

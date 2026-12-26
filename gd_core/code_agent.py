@@ -32,7 +32,7 @@ class CodeAgentSession:
         on_status: Callable[[str], None] | None = None,
         debug: bool = False,
         extra_dirs: list[str] | None = None,
-        seed_messages: list[dict[str, str]] | None = None,
+        seed_messages: list[dict[str, Any]] | None = None,
         *,
         provider: Any = None,
         settings: dict[str, Any] | None = None,
@@ -60,6 +60,7 @@ class CodeAgentSession:
         self.errors: list[str] = []
         self._failure_counts: dict[str, int] = {}
         self._stopped = False
+        self._turn_policy: dict[str, bool] = {}
         if context is None:
             context = configure_code_mode(
                 str(get_context().workspace.root),
@@ -81,7 +82,11 @@ class CodeAgentSession:
             provider = GeminiProvider(client, self.model)
         self.provider = provider
         self.history: list[dict[str, Any]] = [
-            {"role": "assistant" if str(item.get("role")) == "assistant" else "user", "content": str(item.get("content", ""))}
+            {
+                **{key: item[key] for key in ("provider_content", "tool_calls", "tool_call_id", "name") if key in item},
+                "role": item["role"] if item.get("role") in ("assistant", "tool") else "user",
+                "content": str(item.get("content", "")),
+            }
             for item in (seed_messages or [])
         ]
         self.config: dict[str, Any] = {}
@@ -173,6 +178,7 @@ class CodeAgentSession:
     def _checkpoint(self, status: str, response: str = "", error: str = "") -> None:
         data = {
             "status": status,
+            **self._turn_policy,
             "request": self.plan.request or (self.history[0].get("content", "") if self.history else ""),
             "project": str(self.context.workspace.root),
             "plan": self.plan.to_dict(),
@@ -190,6 +196,8 @@ class CodeAgentSession:
             self.checkpoints.save(self.task_id, data)
         except Exception as exc:
             self._debug(f"Checkpoint save failed: {exc}")
+            self.on_event({"type": "checkpoint", "status": "save failed", "task_id": self.task_id})
+            return
         self.on_event({"type": "checkpoint", "status": status, "task_id": self.task_id})
 
     def execute_turn(
@@ -203,6 +211,7 @@ class CodeAgentSession:
         read_only: bool = False,
     ) -> str:
         rounds = max(1, min(int(max_rounds or self.settings.get("max_iterations", 20)), 100))
+        self._turn_policy = {"read_only": read_only, "plan_only": plan_only}
         prompt = self._add_relevant_context(user_prompt)
         if not self.plan.request:
             self.plan.request = user_prompt
@@ -234,6 +243,7 @@ class CodeAgentSession:
             self.on_status(f"Thinking / Planning (Step {round_num}/{rounds})...")
             calls: list[dict[str, Any]] = []
             round_text: list[str] = []
+            provider_content = None
             try:
                 for event in self.provider.stream(
                     self.history,
@@ -247,34 +257,39 @@ class CodeAgentSession:
                         emit(text)
                     elif event.get("type") == "tool_call":
                         calls.append(event)
+                    elif event.get("type") == "provider_content":
+                        provider_content = event["content"]
+                if not calls and not any(round_text) and not (stop_event is not None and stop_event.is_set()):
+                    raise ValueError("No text or tool calls returned.")
             except Exception as exc:
+                if stop_event is not None and stop_event.is_set():
+                    self._stopped = True
+                    break
                 message = f"Provider request failed: {exc}"
                 if "429" in str(exc) or "rate limit" in str(exc).casefold():
                     message = "Gemini rate limit reached. Wait briefly, then retry or choose another model."
                 self._checkpoint("failed", error=message)
                 return message
 
+            if stop_event is not None and stop_event.is_set():
+                # A partially streamed turn is unsafe to replay or execute.
+                self._stopped = True
+                break
             assistant: dict[str, Any] = {"role": "assistant", "content": "".join(round_text)}
+            if provider_content:
+                assistant["provider_content"] = provider_content
             if calls:
                 assistant["tool_calls"] = calls
             self.history.append(assistant)
-            if stop_event is not None and stop_event.is_set():
-                self._stopped = True
-                for call in calls:
-                    self.history.append({
-                        "role": "tool", "tool_call_id": call.get("id"), "name": call["name"],
-                        "content": json.dumps({"status": "FAILURE", "message": "Stopped by user."}),
-                    })
-                break
             if not calls:
                 final_text = "".join(round_text)
-                if not final_text:
-                    emit("Task complete.")
-                    final_text = "Task complete."
                 break
 
+            blocked = False
             for call in calls:
-                if stop_event is not None and stop_event.is_set():
+                if blocked:
+                    result = {"status": "FAILURE", "message": "Skipped after repeated failure."}
+                elif stop_event is not None and stop_event.is_set():
                     result = {"status": "FAILURE", "message": "Stopped by user."}
                 else:
                     self.on_status(f"Running tool: {call['name']}...")
@@ -284,7 +299,11 @@ class CodeAgentSession:
                     elif plan_only and call["name"] not in {"create_plan", "update_plan", "inspect_project", "list_directory", "list_files", "read_file", "read_multiple_files", "search_files", "search_code", "index_project", "relevant_files"}:
                         result = {"status": "FAILURE", "message": "Planning mode only permits inspection and plan tools."}
                     else:
-                        result = self.registry.execute(call["name"], call.get("arguments") or {}, self.context)
+                        self.context.stop_event = stop_event
+                        try:
+                            result = self.registry.execute(call["name"], call.get("arguments") or {}, self.context)
+                        finally:
+                            self.context.stop_event = None
                 import hashlib
 
                 fingerprint = hashlib.sha256(
@@ -302,14 +321,20 @@ class CodeAgentSession:
                         "content": json.dumps(result, ensure_ascii=False, default=str),
                     }
                 )
-                self._checkpoint("running")
-                if self._failure_counts.get(fingerprint, 0) >= 3:
-                    message = "Task paused after the same operation failed three times; inspect the errors before retrying."
-                    self._checkpoint("blocked", message, message)
-                    return message
+                blocked |= self._failure_counts.get(fingerprint, 0) >= 3
+            # Checkpoint only after every parallel call has a matching result.
+            if blocked:
+                message = "Task paused after the same operation failed three times; inspect the errors before retrying."
+                self._checkpoint("blocked", message, message)
+                return message
+            self._checkpoint("running")
+            if stop_event is not None and stop_event.is_set():
+                self._stopped = True
+                break
         else:
             final_text = "Task paused: reached the maximum agent rounds."
             self._checkpoint("paused", final_text)
+            return "".join(streamed) or final_text
 
         if self._stopped:
             self._checkpoint("paused", "Stopped by user.")
