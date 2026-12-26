@@ -1,5 +1,9 @@
 # GD Assistant — Development Handover (branch `qt`)
 
+## Packaging recovery — 2026-12-26
+
+P0 was pushed on qt as e708342. The standalone v0.5.1.3-ALPHA candidate passed archive inspection, normal desktop startup, Code GUI startup, first-run base.en download and initialization, and live Chat and read-only Code requests through the EXE's terminal modes. The verified file was copied to dist. No release was published. See TESTING.md for evidence and remaining manual checks. Earlier notes below describe the checkout before recovery.
+
 ## P0 checklist updated 2026-12-26
 
 Current branch `qt`, HEAD `21da35d`, 13 commits ahead of origin/qt. The working tree already contained the v0.5.1.3-ALPHA spec rename, app and documentation edits, a partial Gemini fix and untracked handoff files. Preserve them. No staging, commit, push, release or version change was performed during this pass.
@@ -10,9 +14,10 @@ Current branch `qt`, HEAD `21da35d`, 13 commits ahead of origin/qt. The working 
 - [x] Check supervised single-file and multi-file decisions, exact previews, stale edits, undo, cancellation, command output and workspace boundaries. Supervised prompts show the diff in Details. Each proposed file has its own decision.
 - [x] Rechecked the existing strict config assertions, separate legacy Tk suite and Gemini replay. All seven offline scripts passed with 82 checks and zero skips, including Chat and Code launch wiring with process-local Tcl libraries. See TESTING.md for commands.
 - [x] Fixed and retested API error propagation, resolved path approvals, grouped undo with damaged backups, terminal isolation, CLI history on /cd and deferred approval errors. Cancellation during approval preserved file bytes and the signed checkpoint. The live two-file analysis passed before and after the provider change.
-- [ ] Build a new candidate with working Tcl/Tk discovery and verify its archive and clean-machine startup. The existing v0.5.1.3-ALPHA EXE lacks tkinter and _tkinter.pyd and predates these changes. Check first-run Whisper initialization.
+- [x] Restore Tk discovery, inspect the rebuilt archive and verify first-run Whisper initialization in a disposable profile.
+- [ ] Repeat on a separate Windows machine without Python. Check desktop composer interaction and microphone capture.
 - [ ] Manually inspect the native approval dialog and long diffs, cancel while a real API stream is waiting, and test live interruption and resume. Parallel and fallback API behavior still has only scripted coverage.
-- [ ] Review the changes before any staging, commit, push or publication.
+- [ ] Release publication remains out of scope.
 
 ## Original handover from 2026-12-13
 

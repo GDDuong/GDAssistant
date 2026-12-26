@@ -1,5 +1,26 @@
 # GD Assistant — Testing (branch `qt`)
 
+## Packaging verification — 2026-12-26
+
+Windows 11, Python 3.14.7, PyInstaller 6.22.3. The previous v0.5.1.3 executable failed the new archive check for missing tkinter, ttk and messagebox. The following commands passed on the rebuilt file. Copy the verified candidate to dist before the final check.
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+python -B -m PyInstaller --clean --noconfirm --distpath build/candidate GD_Assistant-v0.5.1.3-ALPHA.spec
+python -B test_packaging.py build/candidate/GD_Assistant-v0.5.1.3-ALPHA.exe
+Copy-Item build/candidate/GD_Assistant-v0.5.1.3-ALPHA.exe dist/ -Force
+python -B test_packaging.py
+```
+
+Candidate and dist matched at 161,604,725 bytes, SHA-256 `22fe8ea29bc27c8136d7dc1ebb72c1fb9ed12a858880ddd80d06d55cc9de335b`. The archive check covers the Windows Tcl/Tk 9.0 build, Qt windows, provider, Whisper, exclusions and selected private filenames.
+
+Live checks used temporary profiles, no inherited Tcl/Tk paths and the configured Gemini key passed by environment. They require network access and are separate from the archive test.
+
+- Default launch and `--debug --codegui --workspace <sample>` each opened a GD Assistant v0.5.1.3-ALPHA window. The Code GUI run used an empty HF_HOME, downloaded a 145,216,508-byte model blob and logged Faster-Whisper model ready for base.en.
+- `--terminal` returned the requested CHAT_OK_42 marker and exited successfully.
+- `--code --workspace <sample>` with /explain ran list_files, read_file and read_file in separate rounds. The fixture was the two-file example from test_gemini_live.py. All tools succeeded, the response identified total and 6, and the completed read-only checkpoint had four signed parts. Both files remained byte-identical.
+- Desktop automation could list the windows but was denied control. Verify interactive desktop sends, audio capture and startup on a clean Windows machine separately.
+
 ## P0 verification on 2026-12-26
 
 Windows, Python 3.14.7, PySide6 6.11.2, google-genai 2.22.0, Tcl/Tk 9.0.4. Run the scripts as separate processes. The project uses plain Python scripts and unittest. The table records the final run against the working tree on `qt` at `21da35d`, with temporary data directories and disposable projects. All seven offline scripts passed, with 82 checks and zero skips. The last command sends a synthetic project to Gemini and uses API quota. It is opt-in.

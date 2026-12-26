@@ -1,6 +1,6 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.5.1.2-ALPHA**.
+> A Windows desktop assistant powered by Google Gemini — currently in **v0.5.1.3-ALPHA**.
 
 GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
 
@@ -143,7 +143,7 @@ The environment variable takes priority. Never commit `api.json` or share your A
 ### Requirements
 
 - Windows
-- Python 3.10 or later
+- Python 3.10 or later (developed/tested on **3.14.7**)
 - A Gemini API key
 
 Install dependencies:
@@ -168,18 +168,18 @@ Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.5.1.2-ALPHA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.5.1.3-ALPHA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.5.1.2-ALPHA.exe
+dist\GD_Assistant-v0.5.1.3-ALPHA.exe
 ```
 
 ## Project Status
 
-**Current version:** `v0.5.1.2-ALPHA`
+**Current version:** `v0.5.1.3-ALPHA`
 
 GD Assistant is an active beta project on the road to v1.0. Features, supported Gemini models, local tools, and safety rules may evolve as the project is tested and improved.
 

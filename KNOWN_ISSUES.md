@@ -6,13 +6,13 @@
 - **[fixed in follow-up]** Raw paths could match an approved wildcard even when the resolved edit left that directory. Approval now checks resolved workspace paths and both move endpoints. Undeclared tool arguments fail validation. A failed approval callback now reports its error through the queued controller callback.
 - **[fixed in follow-up]** Grouped undo trusted damaged backup contents. It now checks all original bytes against recorded hashes before changing any group member. A subsequent OS write failure can still interrupt a multi-file restore.
 - **[fixed in follow-up]** A different workspace could read a prior terminal session. Qt and CLI isolate terminal sessions by root and close them on exit. CLI /cd also kept prior project messages, tool results and skills. Each workspace now has its own CLI agent session.
-- **[release blocker]** Read-only PyInstaller inspection found neither tkinter in PYZ nor _tkinter.pyd in the existing v0.5.1.3-ALPHA EXE. Both are present in v0.5.1.2-ALPHA. The current EXE predates this source pass and cannot run the startup import. No artifact was replaced.
+- **[fixed in packaging]** PyInstaller excluded tkinter when its build-time Tcl probe failed. The older v0.5.1.2 EXE included tkinter, _tkinter.pyd and the Tcl/Tk DLLs. The failed v0.5.1.3 build omitted all four. The recovered spec exposes embedded scripts from the matching Python DLLs before analysis, checks collection and keeps the exclusions. Both desktop entry points opened without external Tcl/Tk settings.
 
 - **[verified]** The original checkout already preserved signed function-call parts in memory. The reported Gemini HTTP error did not recur on the live fixture. Signed text and metadata-only parts were lost, text was moved before calls, parallel responses were split and IDs were discarded. Binary signatures also broke JSON persistence, leaving a stale running checkpoint. The adapter now replays ordered SDK parts and groups corresponding results. Live sequential analysis passed. Offline tests cover fallback, parallel calls and resume.
 - **[fixed]** Supervised text changes now include the actual diff in Details. Rejection leaves the file untouched and changes during approval block the write. Undo checks hashes and refuses redirected paths. Search, indexing and instruction discovery skip linked files. Terminal cancellation retains stopped status. Empty replies fail explicitly.
 - **[fixed]** A paused review could resume with write permission. New checkpoints record read-only and planning flags. Older checkpoints missing those flags resume read-only. An old checkpoint cannot recover metadata that was never saved.
 - **[fixed]** The strict config test now covers accent_color, voice_orb_enabled, window_opacity and maximize_opaque. Legacy panel tests run separately. See TESTING.md for all commands.
-- **[environment blocker]** This interpreter failed to locate init.tcl by default. The native Windows suite and all legacy checks passed with matching Tcl/Tk resources extracted from the installed DLLs into a temporary folder. The Qt launcher still needs a Tk root. Check the standard launcher and packaged EXE without the test overrides before release.
+- **[source environment]** This interpreter failed to locate init.tcl by default. Source tests still use the process-local workaround in TESTING.md. The packaged app supplies its own scripts.
 - **[limitation]** Command policy checks explicit path operands, filters secret environment variables and gates inline code. Approved programs and project scripts run with normal OS permissions. There is no OS sandbox. Review commands and use supervised mode for unfamiliar workspaces.
 - **[limitation]** Checkpoint replay preserves model parts. The ordinary conversation list stores visible text and does not reconstruct missing tool rounds or binary user attachments. Stop is cooperative while waiting for provider I/O.
 
@@ -37,8 +37,7 @@ Each item is tagged: **[confirmed bug]**, **[limitation]**, **[unverified]**, or
 
 ## Unverified
 
-- **[unverified]** Packaged `.exe` behavior — no PyInstaller build was run during this handover (would touch `dist/`). The `excludes=['lxml','hf_xet','PIL._avif']` change is validated by repo-wide grep (zero references) and by matching the already-shipping `main` spec, not by a fresh build+launch.
-- **[unverified]** First-run Whisper model download inside the packaged build.
+- **[unverified]** Separate Windows machine without Python, interactive desktop message submission, microphone capture and transcription. The packaged first-run model download and initialization passed on the build machine.
 - **[unverified]** Live/visual behavior beyond what the Qt smoke checks assert (smoke tests are offline-driven UI assertions, not a manual feel check).
 
 ## Suggested future improvements (do not implement in this handover)

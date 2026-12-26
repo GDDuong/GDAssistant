@@ -58,7 +58,7 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.5.1.2-ALPHA"
+APP_VERSION = "v0.5.1.3-ALPHA"
 _active_root = None
 _active_hwnd = None
 _ui_mode = "chat"
@@ -555,6 +555,30 @@ def invoke_menu_item(menu: Any, index: int) -> None:
         log_debug(f"[QT] menu entry {index} failed: {error}")
 
 
+def _system_reduced_motion() -> bool:
+    """Report whether the user disabled Windows animations (accessibility).
+
+    Honors the classic "Show animations in Windows" (SPI_GETANIMATION) and the
+    Windows 11 "Animation effects" toggle (SPI_GETCLIENTAREAANIMATION). Any
+    failure falls back to False, preserving the prior animated behaviour.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        class _ANIMATIONINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("iMinAnimate", ctypes.c_int)]
+
+        info = _ANIMATIONINFO()
+        info.cbSize = ctypes.sizeof(info)
+        client = ctypes.c_int(1)
+        user32 = ctypes.windll.user32
+        animations_off = bool(user32.SystemParametersInfoW(0x0048, 0, ctypes.byref(info), 0)) and info.iMinAnimate == 0
+        client_area_off = bool(user32.SystemParametersInfoW(0x1012, 0, ctypes.byref(client), 0)) and client.value == 0
+        return animations_off or client_area_off
+    except Exception:
+        return False
+
+
 def get_qt_service(debug_flag: bool = False):
     """Lazily start the shared Qt UI service (menu popups, settings window,
     voice orb). Returns None if Qt is unavailable — the Tk app must never
@@ -565,7 +589,7 @@ def get_qt_service(debug_flag: bool = False):
             try:
                 from ui_qt.service import QtUiService
 
-                _qt_service = QtUiService()
+                _qt_service = QtUiService(reduced_motion=_system_reduced_motion())
                 log_debug(
                     f"[QT] motion tick {_qt_service.motion_tick_ms} ms (refresh-matched)"
                 )
