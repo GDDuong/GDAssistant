@@ -1,5 +1,9 @@
 # GD Assistant — Development Handover (branch `qt`)
 
+## Current priority — 2026-12-29
+
+Focus on Chat Mode. The owner paused all Code Mode development on both branches. The GUI and CLI remain available with WIP warnings. Defer earlier Code Mode recommendations until the owner resumes work.
+
 ## Packaging recovery — 2026-12-26
 
 P0 was pushed on qt as e708342. The standalone v0.5.1.3-ALPHA candidate passed archive inspection, normal desktop startup, Code GUI startup, first-run base.en download and initialization, and live Chat and read-only Code requests through the EXE's terminal modes. The verified file was copied to dist. No release was published. See TESTING.md for evidence and remaining manual checks. Earlier notes below describe the checkout before recovery.

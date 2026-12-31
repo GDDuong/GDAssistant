@@ -6,6 +6,49 @@ All notable changes to GD Assistant are documented here.
 
 ---
 
+## v0.6-ALPHA
+
+### Qt interface preview
+
+- **Chat history** — change Skills without losing messages or a renamed chat. Switching models from the picker or Settings keeps the current conversation.
+- **Stop** — stop a Chat reply before a pending tool runs, even if its confirmation dialog is open. Stop also cancels the next tool or fallback request. It can’t undo actions that already ran.
+- **Memory** — Chat picks up saved and forgotten details on the next request, including follow-ups in the same turn. Forgetting a detail leaves your previous messages intact.
+- **Separate conversations** — switch chats while a reply streams and it stays with the original conversation. Starting or opening a different chat clears queued attachments.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI now warn you when you enter Code Mode. Only use a disposable copy of your project. A missing workspace can redirect edits to another folder, and `/continue` can resume another chat’s task and permissions.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.5.1.3-ALPHA...v0.6-ALPHA
+
+---
+
+## v0.5.1.3-ALPHA
+
+> **ALPHA preview — use disposable projects and back up your chat history first.** Code Mode can act in the wrong folder if a saved project is missing. In projects with multiple chats, `/continue` can resume a different chat with different permissions. Changing Skills in Chat can erase recent saved messages.
+
+### Qt interface preview
+
+- **Code Mode in Qt** — keep chats grouped under each project and use the right sidebar for activity, files, changes, plans and terminal output.
+- **A new Home screen** — start a conversation without adding an empty chat to your history. The input box grows as you type, and replies have updated Markdown formatting.
+- **Appearance and window controls** — try OLED Dark, choose an accent color and use Windows snap layouts. The app reads your Windows animation preference at startup.
+
+### Code Mode & fixes
+
+- **Multi-step Gemini requests** — Code Mode keeps signed response parts in order across tool calls and checkpoints, so Gemini can list a project, read related files and explain how they work together.
+- **Supervised edits** — open Details in the approval prompt to see the proposed text diff before allowing a change.
+- **Windows startup** — the standalone EXE includes the Tkinter and Tcl/Tk libraries needed to start the Qt interface.
+
+### Known issues in this preview
+
+- Save editor changes before switching files or chats. The Changes panel can lose its selection, making Accept and Reject fail. Backup or undo failures can leave files changed or missing.
+- Deny pending command prompts directly. Stop may miss a command still awaiting approval, and the terminal can show a finished command as running.
+- In Chat, Stop can still allow a pending tool to run. Start a fresh chat after changing saved memory. An active conversation can keep sending a forgotten value to the model.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.5.1.2-ALPHA...v0.5.1.3-ALPHA
+
+---
+
 ## v0.5.3-BETA
 
 ### Highlights

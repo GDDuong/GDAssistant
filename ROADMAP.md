@@ -1,5 +1,7 @@
 # GD Assistant — Roadmap: v0.4.x-BETA → v1.0
 
+> **Current priority — Chat Mode (2026-12-29).** All Code Mode development is paused on `main` and `qt`. Both the GUI and CLI remain available as WIP. Treat all Code Mode tasks below as deferred until the project owner resumes work.
+
 > Written for a coding agent (Qoder) and the project owner (Dương).
 > Some details below are **assumptions made without reading the full source** and are marked ⚠️ *verify*. Check them against the real code before acting.
 

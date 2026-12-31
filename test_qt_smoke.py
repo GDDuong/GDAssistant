@@ -1367,6 +1367,9 @@ def test_code_launch_wiring():
             self.code_open = payload
             self.ops.append(("open", payload))
 
+        def notice(self, title, text, level):
+            self.ops.append(("notice", (title, text, level)))
+
         def code_op(self, op, payload=None):
             self.ops.append((op, payload))
 
@@ -1424,6 +1427,9 @@ def test_code_launch_wiring():
             main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en", start_mode="code", start_dir=str(project))
 
             assert main._ui_mode == "code"
+            warning = (get_text("mode_code", "en"), get_text("code_wip_warning", "en"), "warning")
+            assert "WIP" in service.code_open["header"]
+            assert [payload for op, payload in service.ops if op == "notice"] == [warning]
             assert service.code_open["model"] == "gemini-3.5-pro"
             conversations = store.list_conversations("code")
             assert len(conversations) == 1, "Code startup must not create a duplicate empty chat"

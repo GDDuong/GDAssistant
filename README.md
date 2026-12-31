@@ -1,6 +1,6 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.5.1.3-ALPHA**.
+> A Windows desktop assistant powered by Google Gemini — currently in **v0.6-ALPHA**.
 
 GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
 
@@ -10,7 +10,7 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 
 - **Chat Mode** — a desktop chat interface with optional voice input and spoken replies.
 - **Wake word** — say your summoning sentence (default "hey assistant") to start a hands-free voice conversation.
-- **Code Mode** — an integrated Coding Agent interface, plus a terminal-first CLI for project work.
+- **Code Mode (WIP)** — the desktop and terminal interfaces remain available for testing. Development is paused while we focus on Chat Mode.
 - **Chat history** — saved conversations in a collapsible sidebar for both modes, archived or reopened anytime.
 - **Live streaming** — replies appear token-by-token with a Stop button; typed replies render markdown while voice replies stay plain.
 - **File attachments** — a **+** button next to the text box inserts one or more files into your next message in both Chat and Code Mode; text and Office documents (Word/Excel/PowerPoint) are quoted in full while images/PDFs are sent for the model to see.
@@ -25,7 +25,9 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 
 The default Windows interface includes a conversation view, text input, a voice button, Settings, and a Mode menu for switching to Code Mode. It can remain available from the Windows system tray.
 
-### Code Mode
+### Code Mode (WIP)
+
+> Use a disposable copy of your project. Code Mode can lose changes. The desktop app and terminal display a warning when you enter this mode.
 
 Code Mode is a workspace-focused coding assistant. In the GUI, select **Mode → Code**. The agent can inspect project files, make precise edits, create files, search code, and run development commands from the selected workspace.
 
@@ -168,19 +170,19 @@ Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.5.1.3-ALPHA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6-ALPHA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.5.1.3-ALPHA.exe
+dist\GD_Assistant-v0.6-ALPHA.exe
 ```
 
 ## Project Status
 
-**Current version:** `v0.5.1.3-ALPHA`
+**Current version:** `v0.6-ALPHA`
 
-GD Assistant is an active beta project on the road to v1.0. Features, supported Gemini models, local tools, and safety rules may evolve as the project is tested and improved.
+This branch previews the Qt interface. Chat Mode is the current development focus. For the beta, use the [latest release](https://github.com/GDDuong/GDAssistant/releases/latest).
 
 See [CHANGELOG.md](CHANGELOG.md) for release notes.

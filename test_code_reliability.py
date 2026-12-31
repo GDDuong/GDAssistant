@@ -182,6 +182,7 @@ class CodeReliability(unittest.TestCase):
 
     def test_cli_switch_keeps_signed_history_in_its_project(self):
         from code_cli import launch_coding_cli
+        from gd_core.translations import get_text
 
         other = self.root.parent / "second"
         other.mkdir()
@@ -189,8 +190,9 @@ class CodeReliability(unittest.TestCase):
         models = Models([[response(signed)], [response(types.Part(text="first answer"))],
                          [response(types.Part(text="second answer"))], [response(types.Part(text="back"))]])
         commands = ["inspect", f"/cd {other}", "new project", f"/cd {self.root}", "continue", "/exit"]
-        with patch("builtins.input", side_effect=commands), patch("builtins.print"):
+        with patch("builtins.input", side_effect=commands), patch("builtins.print") as output:
             launch_coding_cli(SimpleNamespace(models=models), start_dir=self.root)
+        self.assertEqual(output.call_args_list[0].args, (get_text("code_wip_warning", "en"),))
         self.assertEqual(len(models.requests[2]), 1)
         self.assertEqual(models.requests[3][1].parts, [signed])
         self.assertNotIn("second answer", str(models.requests[3]))

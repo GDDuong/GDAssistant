@@ -16,6 +16,7 @@ from gd_core.translations import get_text
 
 
 def launch_coding_cli(client, model="gemini-3.5-flash-lite", start_dir=None, debug=False, lang="en", settings=None):
+    print(get_text("code_wip_warning", lang), flush=True)
     config = normalize_code_settings(settings)
     workspace = start_dir or config.get("default_project_dir")
     task_id = f"cli_{os.getpid()}"
