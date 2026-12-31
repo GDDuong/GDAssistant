@@ -2,6 +2,23 @@
 
 All notable changes to GD Assistant are documented here.
 
+## v0.6.1-BETA
+
+### Highlights
+
+- **Chat history** — change Skills without losing messages or a renamed chat. Switching models in Settings keeps the current conversation.
+- **Stop** — stop a Chat reply before a pending tool runs, even if its confirmation dialog is open. Stop also cancels the next tool or fallback request. It can’t undo actions that already ran.
+- **Memory** — Chat picks up saved and forgotten details on the next request, including follow-ups in the same turn. Forgetting a detail leaves your previous messages intact.
+- **Separate conversations** — switch chats while a reply streams and it stays with the original conversation. Starting or opening a different chat clears queued attachments.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI now warn you when you enter Code Mode. Only use a disposable copy of your project.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6-BETA...v0.6.1-BETA
+
+---
+
 ## v0.6-BETA
 
 ### Highlights

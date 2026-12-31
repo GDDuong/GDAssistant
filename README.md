@@ -1,6 +1,6 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.6-BETA**.
+> A Windows desktop assistant powered by Google Gemini — currently in **v0.6.1-BETA**.
 
 GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
 
@@ -10,7 +10,7 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 
 - **Chat Mode** — a desktop chat interface with optional voice input and spoken replies.
 - **Wake word** — say your summoning sentence (default "hey assistant") to start a hands-free voice conversation.
-- **Code Mode** — a project-aware coding workspace: the agent reads the project, keeps a visible plan, proposes diffs you accept or reject, runs terminals you can watch, and checkpoints its work; a terminal-first CLI drives the same agent.
+- **Code Mode (WIP)** — the desktop and terminal interfaces remain available for testing. Development is paused while we focus on Chat Mode.
 - **Skills** — portable `SKILL.md` instruction packs: create them, allow them per chat, or invoke one for a single message with `@skill-name`.
 - **Chat history** — saved conversations in a collapsible sidebar for both modes, grouped under their project in Code Mode.
 - **Live streaming** — replies appear token-by-token with a Stop button; typed replies render markdown while voice replies stay plain.
@@ -26,7 +26,9 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 
 The default Windows interface includes a conversation view, text input, a voice button, Settings, and a Mode menu for switching to Code Mode. It can remain available from the Windows system tray. Use **Skills** beside the input to allow portable `SKILL.md` instruction packs or create your own; allowed skills persist per chat and never expand tool permissions, and typing `@` in the input lists them.
 
-### Code Mode
+### Code Mode (WIP)
+
+> Use a disposable copy of your project. Code Mode can lose changes. The desktop app and terminal display a warning when you enter this mode.
 
 Code Mode is a lightweight project-aware coding environment. Select **Mode → Code**, create a project by choosing any file inside its folder, and describe a task in natural language. The agent can inspect the project, create a visible plan, edit multiple files, run builds/tests, investigate real failures, and verify its changes. Each project keeps its own permission mode, so changing it in one project does not affect the others.
 
@@ -206,18 +208,18 @@ The first launch opens the setup wizard to pick your theme, enter your Gemini AP
 
 ## Building the releases
 
-Every release ships in three formats: a **portable** one-file exe, an **offline installer**, and a small **web installer** that downloads the portable exe from GitHub Releases. PyInstaller builds the app; [Inno Setup](https://jrsoftware.org/isinfo.php) builds both installers.
+This release ships as a portable Windows EXE built with PyInstaller. You can also build offline and web installers with [Inno Setup](https://jrsoftware.org/isinfo.php).
 
 ### 1. Portable exe
 
 ```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6-BETA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.1-BETA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.6-BETA.exe
+dist\GD_Assistant-v0.6.1-BETA.exe
 ```
 
 ### 2. Offline installer
@@ -225,36 +227,37 @@ dist\GD_Assistant-v0.6-BETA.exe
 Build the folder package first, then wrap it with Inno Setup (`iscc` is installed with Inno Setup, add it to `PATH` or use its full path):
 
 ```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6-BETA-Setup.spec
-iscc installer\GD_Assistant-v0.6-BETA.iss
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.1-BETA-Setup.spec
+iscc installer\GD_Assistant-v0.6.1-BETA.iss
 ```
 
 The finished installer is created at:
 
 ```text
-installer\Output\GD_Assistant-v0.6-BETA-Setup.exe
+installer\Output\GD_Assistant-v0.6.1-BETA-Setup.exe
 ```
 
 ### 3. Web installer
 
-A small downloader that fetches the portable exe from the GitHub Release at install time, so upload `dist\GD_Assistant-v0.6-BETA.exe` to the release first, then build with its SHA-256 baked in for integrity checking:
+A small downloader that fetches the portable exe from the GitHub Release at install time, so upload `dist\GD_Assistant-v0.6.1-BETA.exe` to the release first, then build with its SHA-256 baked in for integrity checking:
 
 ```powershell
-powershell -Command "(Get-FileHash 'dist\GD_Assistant-v0.6-BETA.exe' -Algorithm SHA256).Hash"
-iscc /DPortableSHA256=<hash-from-above> installer\GD_Assistant-v0.6-BETA-Web.iss
+powershell -Command "(Get-FileHash 'dist\GD_Assistant-v0.6.1-BETA.exe' -Algorithm SHA256).Hash"
+iscc /DPortableSHA256=<hash-from-above> installer\GD_Assistant-v0.6.1-BETA-Web.iss
 ```
 
 The finished installer is created at:
 
 ```text
-installer\Output\GD_Assistant-v0.6-BETA-WebSetup.exe
+installer\Output\GD_Assistant-v0.6.1-BETA-WebSetup.exe
 ```
 
 ## Tests
 
-Run the headless compatibility and Code Mode suites:
+Run the test scripts in separate processes. The UI tests need a Windows desktop and Tk.
 
 ```powershell
+python test_chat_reliability.py
 python test_config_smoke.py
 python test_code_mode.py
 python test_skills.py
@@ -264,8 +267,8 @@ The Code Mode suite uses temporary projects for workspace-boundary, snapshot/und
 
 ## Project Status
 
-**Current version:** `v0.6-BETA`
+**Current version:** `v0.6.1-BETA`
 
 GD Assistant is an active beta project on the road to v1.0. Features, supported Gemini models, local tools, and safety rules may evolve as the project is tested and improved.
 
-See [CHANGELOG.md](CHANGELOG.md) for v0.6-BETA release notes.
+See [CHANGELOG.md](CHANGELOG.md) for v0.6.1-BETA release notes.

@@ -60,7 +60,7 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.6-BETA"
+APP_VERSION = "v0.6.1-BETA"
 _active_root = None
 _active_hwnd = None
 _mutex_handle = None
@@ -381,11 +381,16 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
 ]
 
-TOOL_REGISTRY: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+def _confirm_chat_action(prompt: str, stop_event: threading.Event | None) -> bool:
+    # The user can press Stop while the confirmation dialog is open.
+    return confirm_action(prompt) and not (stop_event and stop_event.is_set())
+
+
+TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
     "open_app": lambda args: open_app(args.get("app_name")),
-    "close_app": lambda args: (
+    "close_app": lambda args, stop_event=None: (
         close_app(args.get("app_name"))
-        if confirm_action(f"Close application '{args.get('app_name')}'?")
+        if _confirm_chat_action(f"Close application '{args.get('app_name')}'?", stop_event)
         else {"status": "FAILURE", "message": "User blocked this action via security modal."}
     ),
     "get_system_stats": lambda _args: get_system_stats(),
@@ -404,10 +409,10 @@ TOOL_REGISTRY: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
         int(args.get("clicks", 1)),
     ),
     "type_text": lambda args: type_text(str(args.get("text", ""))),
-    "press_key": lambda args: (
+    "press_key": lambda args, stop_event=None: (
         press_key(str(args.get("key", "")))
         if not any(blocked in str(args.get("key", "")).lower() for blocked in ["alt+f4", "ctrl+w"])
-        or confirm_action(f"Execute shortcut '{args.get('key')}'?")
+        or _confirm_chat_action(f"Execute shortcut '{args.get('key')}'?", stop_event)
         else {"status": "FAILURE", "message": "User blocked key action via security modal."}
     ),
     "scroll_screen": lambda args: scroll_screen(int(args.get("amount", 0))),
@@ -415,9 +420,9 @@ TOOL_REGISTRY: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "cancel_timer": lambda args: cancel_timer(str(args.get("label", ""))),
     "list_windows": lambda _args: list_windows(),
     "focus_window": lambda args: focus_window(str(args.get("title_match", ""))),
-    "minimize_all": lambda _args: (
+    "minimize_all": lambda _args, stop_event=None: (
         minimize_all()
-        if confirm_action("Minimize all open windows?")
+        if _confirm_chat_action("Minimize all open windows?", stop_event)
         else {"status": "FAILURE", "message": "User blocked this action via security modal."}
     ),
     "write_local_file": lambda args: write_local_file(
@@ -845,14 +850,19 @@ def load_client(api_key: str) -> Any:
         raise RuntimeError("Missing dependency. Run: python -m pip install -r requirements.txt") from error
     return genai.Client(api_key=api_key)
 
-def execute_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def execute_tool_call(name: str, arguments: dict[str, Any], stop_event: threading.Event | None = None) -> dict[str, Any]:
     log_debug(f"[TOOL REQUEST] Executing tool '{name}' with arguments: {arguments}")
     handler = TOOL_REGISTRY.get(name)
     if handler is None:
         result = {"status": "FAILURE", "message": f"Tool '{name}' is not approved."}
     else:
         try:
-            result = handler(arguments)
+            if stop_event is not None and stop_event.is_set():
+                return {"status": "FAILURE", "message": "Request stopped."}
+            if name in {"close_app", "press_key", "minimize_all"}:
+                result = handler(arguments, stop_event=stop_event)
+            else:
+                result = handler(arguments)
         except Exception as error:
             log_debug(f"[TOOL ERROR] Exception during '{name}': {type(error).__name__}: {error}")
             result = {"status": "FAILURE", "message": f"'{name}' failed unexpectedly."}
@@ -878,6 +888,10 @@ def send_message_with_tools(
     from google.genai import types
 
     streamed_pieces: list[str] = []
+    turn_contents = list(history)
+
+    def stopped() -> bool:
+        return stop_event is not None and stop_event.is_set()
 
     def emit_text(text: str) -> None:
         if not text:
@@ -888,10 +902,18 @@ def send_message_with_tools(
 
     def stream_round() -> tuple[list[Any], bool]:
         parts: list[Any] = []
+        # Read memory for each request, including continuations after memory tools.
+        memory_prompt = (
+            f"\n\nCurrent Local Persistent Memory (%APPDATA%/GD Assistant/memory.json):\n{json.dumps(load_memory(), indent=2)}\n"
+            "Use 'remember_info' to save new details, 'forget_info' to remove details, and 'get_all_memory' to inspect memory."
+        )
+        request_config = config.model_copy(update={"system_instruction": config.system_instruction + memory_prompt})
+        if stopped():
+            return [], True
         try:
-            stream = client.models.generate_content_stream(model=model, contents=history, config=config)
+            stream = client.models.generate_content_stream(model=model, contents=turn_contents, config=request_config)
             for chunk in stream:
-                if stop_event is not None and stop_event.is_set():
+                if stopped():
                     return parts, True
                 for part in _response_parts(chunk):
                     parts.append(part)
@@ -899,13 +921,15 @@ def send_message_with_tools(
                     if text and not getattr(part, "thought", False):
                         emit_text(text)
         except Exception as error:
+            if stopped():
+                return parts, True
             if parts:
                 log_debug(f"[GEMINI API] Stream interrupted mid-response: {type(error).__name__}: {error}")
                 return parts, True
             log_debug(f"[GEMINI API] Streaming unavailable ({type(error).__name__}); using standard request.")
-            response = client.models.generate_content(model=model, contents=history, config=config)
-            return _response_parts(response), False
-        return parts, False
+            response = client.models.generate_content(model=model, contents=turn_contents, config=request_config)
+            return ([], True) if stopped() else (_response_parts(response), False)
+        return parts, stopped()
 
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
         log_debug(f"[GEMINI API] Sending prompt turn to model ({model}) [Round {round_num}]...")
@@ -935,7 +959,6 @@ def send_message_with_tools(
             return text if text.strip() else "I couldn't generate a text response."
 
         log_debug(f"[GEMINI API] Received {len(function_calls)} function call request(s).")
-        history.append(types.Content(role="model", parts=parts))
         round_had_text = any(
             getattr(part, "text", None) and not getattr(part, "thought", False) for part in parts
         )
@@ -943,8 +966,12 @@ def send_message_with_tools(
             emit_text("\n\n")
         result_parts = []
         for tool_call in function_calls:
+            if stopped():
+                return "".join(streamed_pieces)
             arguments = dict(tool_call.args or {})
-            result = execute_tool_call(tool_call.name, arguments)
+            result = execute_tool_call(tool_call.name, arguments, stop_event)
+            if stopped():
+                return "".join(streamed_pieces)
             result_parts.append(
                 types.Part.from_function_response(
                     name=tool_call.name,
@@ -961,7 +988,12 @@ def send_message_with_tools(
                         log_debug("[VISION SYSTEM] Attached screenshot to context.")
                     except Exception as error:
                         log_debug(f"[VISION ERROR] Failed to load screenshot: {error}")
-        history.append(types.Content(role="user", parts=result_parts))
+        # Keep signed batches intact for this turn. Memory tool arguments and
+        # results can contain stale values, so don't replay them on later turns.
+        batch = [types.Content(role="model", parts=parts), types.Content(role="user", parts=result_parts)]
+        turn_contents.extend(batch)
+        if not any(call.name in {"get_all_memory", "remember_info", "forget_info"} for call in function_calls):
+            history.extend(batch)
     raise RuntimeError("The assistant requested too many consecutive tool calls.")
 
 class AssistantSession:
@@ -974,17 +1006,12 @@ class AssistantSession:
         skills: list[str] | None = None,
     ) -> None:
         from google.genai import types
-        saved_memory = load_memory()
-        memory_prompt = (
-            f"\n\nCurrent Local Persistent Memory (%APPDATA%/GD Assistant/memory.json):\n{json.dumps(saved_memory, indent=2)}\n"
-            "Use 'remember_info' to save new details, 'forget_info' to remove details, and 'get_all_memory' to inspect memory."
-        )
         self.client = client
         self.model = model
         self.types = types
         self.skill_manager = SkillManager()
         self.skills = list(skills or [])
-        self.base_system_instruction = get_system_instruction(personality) + memory_prompt
+        self.base_system_instruction = get_system_instruction(personality)
         self.config = types.GenerateContentConfig(
             system_instruction=self.base_system_instruction + self.skill_manager.render_active(self.skills),
             tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
@@ -998,6 +1025,11 @@ class AssistantSession:
             for message in (seed_messages or [])
         ]
 
+    def update_settings(self, model: str, personality: str) -> None:
+        self.model = model
+        self.base_system_instruction = get_system_instruction(personality)
+        self.set_skills(self.skills)
+
     def set_skills(self, skills: list[str]) -> None:
         self.skills = list(skills)
         self.config.system_instruction = self.base_system_instruction + self.skill_manager.render_active(self.skills)
@@ -1007,36 +1039,23 @@ class AssistantSession:
         return self.skill_manager.render_active(mentioned)
 
     def ask(self, message: str) -> str:
-        self.history.append(self.types.Content(role="user", parts=[self.types.Part(text=message)]))
-        original = self.config.system_instruction
-        self.config.system_instruction = original + self._mention_block(message)
-        try:
-            return send_message_with_tools(self.client, self.model, self.config, self.history)
-        finally:
-            self.config.system_instruction = original
+        return self.ask_stream(message, None)
 
     def ask_stream(
         self,
         message: str,
-        on_text: Callable[[str], None],
+        on_text: Callable[[str], None] | None,
         stop_event: threading.Event | None = None,
         extra_parts: list[Any] | None = None,
     ) -> str:
         parts = [self.types.Part(text=message), *(extra_parts or [])]
         self.history.append(self.types.Content(role="user", parts=parts))
-        original = self.config.system_instruction
-        self.config.system_instruction = original + self._mention_block(message)
-        try:
-            return send_message_with_tools(
-                self.client,
-                self.model,
-                self.config,
-                self.history,
-                on_text=on_text,
-                stop_event=stop_event,
-            )
-        finally:
-            self.config.system_instruction = original
+        turn_config = self.config.model_copy(update={
+            "system_instruction": self.config.system_instruction + self._mention_block(message),
+        })
+        return send_message_with_tools(
+            self.client, self.model, turn_config, self.history, on_text=on_text, stop_event=stop_event,
+        )
 
 def chat_loop(client: Any, model: str, personality: str = "") -> None:
     session = AssistantSession(client, model, personality)
@@ -1474,7 +1493,7 @@ def launch_chat_ui(
         footer.pack(fill=tk.X, padx=16, pady=(6, 14))
 
         def save_settings():
-            nonlocal model, session, code_panel, theme, personality
+            nonlocal model, code_panel, theme, personality
             accent_color = accent_var.get().strip()
             if not is_hex_color(accent_color):
                 messagebox.showerror(get_text("settings_title", lang), get_text("accent_invalid", lang), parent=settings_win)
@@ -1542,11 +1561,7 @@ def launch_chat_ui(
             # the current share/separate-code-model choice on its next display.
             model = new_chat_model
             personality = pers_text.get("1.0", tk.END).strip()
-            session = AssistantSession(
-                client, model, personality,
-                seed_messages=(current_conv or {}).get("messages"),
-                skills=(current_conv or {}).get("skills") or [],
-            )
+            session.update_settings(model, personality)
             theme = theme_var.get()
             apply_chat_theme(theme, accent_color)
             code_was_visible = code_panel is not None and bool(code_panel.winfo_manager())
@@ -1606,6 +1621,9 @@ def launch_chat_ui(
 
     def apply_chat_conversation(conv: dict[str, Any]) -> None:
         nonlocal current_conv, session
+        if (current_conv or {}).get("id") != conv["id"]:
+            clear_attachments()
+        end_stream_block()
         current_conv = conv
         session = AssistantSession(
             client, model, personality, seed_messages=conv.get("messages") or [],
@@ -1845,11 +1863,18 @@ def launch_chat_ui(
 
     def open_skills_dialog() -> None:
         from ui_tk.skill_dialog import SkillDialog
+        owner = session
 
         def changed(active_ids):
+            if owner is not session:
+                return
             if current_conv:
-                current_conv["skills"] = list(active_ids)
-                store.save_conversation(current_conv)
+                latest = store.load_conversation(current_conv["id"])
+                if latest is None:
+                    return
+                latest["skills"] = list(active_ids)
+                store.save_conversation(latest)
+                current_conv.update(latest)
             session.set_skills(active_ids)
             refresh_skill_button()
 
@@ -1883,9 +1908,6 @@ def launch_chat_ui(
         attach_button.configure(state=state)
         skills_button.configure(state=state)
 
-    stream_pieces: list[str] = []
-    stream_render_job: str | None = None
-
     def begin_stream_block() -> None:
         transcript.configure(state=tk.NORMAL)
         transcript.insert(tk.END, "GD: ")
@@ -1896,22 +1918,6 @@ def launch_chat_ui(
     def end_stream_block() -> None:
         if "stream_start" in transcript.mark_names():
             transcript.mark_unset("stream_start")
-
-    def render_stream_text() -> None:
-        nonlocal stream_render_job
-        stream_render_job = None
-        if "stream_start" not in transcript.mark_names():
-            return
-        transcript.configure(state=tk.NORMAL)
-        transcript.delete("stream_start", "end-1c")
-        insert_markdown(transcript, "".join(stream_pieces))
-        transcript.configure(state=tk.DISABLED)
-        transcript.see(tk.END)
-
-    def schedule_stream_render() -> None:
-        nonlocal stream_render_job
-        if stream_render_job is None:
-            stream_render_job = root.after(50, render_stream_text)
 
     active_stop_event: threading.Event | None = None
 
@@ -2002,9 +2008,28 @@ def launch_chat_ui(
         stop_event: threading.Event,
         binary_paths: list[Path] | None = None,
     ) -> None:
-        nonlocal active_stop_event
+        stream_pieces: list[str] = []
+        stream_render_job: str | None = None
         request_failed = False
         streamed = False
+
+        def render_stream_text() -> None:
+            nonlocal stream_render_job
+            stream_render_job = None
+            if session is not request_session or active_stop_event is not stop_event:
+                return
+            if "stream_start" not in transcript.mark_names():
+                return
+            transcript.configure(state=tk.NORMAL)
+            transcript.delete("stream_start", "end-1c")
+            insert_markdown(transcript, "".join(stream_pieces))
+            transcript.configure(state=tk.DISABLED)
+            transcript.see(tk.END)
+
+        def schedule_stream_render() -> None:
+            nonlocal stream_render_job
+            if stream_render_job is None and active_stop_event is stop_event:
+                stream_render_job = root.after(50, render_stream_text)
 
         def on_chunk(chunk: str) -> None:
             nonlocal streamed
@@ -2021,21 +2046,27 @@ def launch_chat_ui(
 
         def finish():
             nonlocal active_stop_event
-            active_stop_event = None
             if stream_render_job is not None:
                 root.after_cancel(stream_render_job)
-            render_stream_text()
-            transcript.configure(state=tk.NORMAL)
-            if request_failed:
-                transcript.insert(tk.END, reply)
-            elif not streamed:
-                insert_markdown(transcript, reply)
-            transcript.insert(tk.END, "\n\n")
-            transcript.configure(state=tk.DISABLED)
-            transcript.see(tk.END)
-            end_stream_block()
             if not request_failed and reply:
                 persist_chat_message(request_conv, "assistant", reply)
+            if active_stop_event is not stop_event:
+                return
+            if session is request_session:
+                render_stream_text()
+                transcript.configure(state=tk.NORMAL)
+                if request_failed:
+                    transcript.insert(tk.END, reply)
+                elif not streamed:
+                    insert_markdown(transcript, reply)
+                transcript.insert(tk.END, "\n\n")
+                transcript.configure(state=tk.DISABLED)
+                transcript.see(tk.END)
+                end_stream_block()
+            elif request_conv and current_conv and current_conv["id"] == request_conv["id"]:
+                # The user left and reopened this chat before the reply finished.
+                open_chat_conversation(request_conv["id"])
+            active_stop_event = None
             set_send_stop_mode(False)
             status.set(get_text("status_ready", lang))
             set_inputs_enabled(True)
@@ -2059,7 +2090,6 @@ def launch_chat_ui(
             add_message("You", message)
         request_text, binary_paths = prepare_message(message, files, debug=DEBUG_CONSOLE)
         persist_chat_message(current_conv, "user", request_text)
-        stream_pieces.clear()
         stop_event = threading.Event()
         active_stop_event = stop_event
         status.set(get_text("status_thinking", lang))
@@ -2171,6 +2201,8 @@ def launch_chat_ui(
 
     def switch_to_code(conversation_id: str | None = None) -> None:
         nonlocal code_panel
+        if chat_frame.winfo_manager():
+            messagebox.showwarning(get_text("mode_code", lang), get_text("code_wip_warning", lang), parent=root)
         chat_sidebar.pack_forget()
         chat_frame.pack_forget()
         if code_panel is None:
@@ -2316,10 +2348,10 @@ def main() -> int:
     parser.add_argument("--terminal", action="store_true", help="use the original terminal-only chat interface")
     parser.add_argument("--voice", action="store_true", help="start in terminal voice-only mode")
     parser.add_argument("--firstboot", action="store_true", help="force the first-time setup wizard to run")
-    parser.add_argument("--code", action="store_true", help="start in Claude Code-style interactive programming mode")
+    parser.add_argument("--code", action="store_true", help="start Code Mode in the terminal (WIP)")
     parser.add_argument("--workspace", type=str, default=None, help="initial workspace folder for code mode")
     parser.add_argument("--gui", action="store_true", help="launch graphical interface (can be combined with --code)")
-    parser.add_argument("--codegui", action="store_true", help="direct shortcut to launch Coding Agent GUI")
+    parser.add_argument("--codegui", action="store_true", help="open the Code Mode window (WIP)")
     parser.add_argument("--model", type=str, default=None, help="override the Gemini model name")
     arguments = parser.parse_args()
 

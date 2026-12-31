@@ -244,6 +244,21 @@ class SettingsTests(unittest.TestCase):
 
 
 class UiTests(unittest.TestCase):
+    def test_standalone_code_warning(self):
+        import tkinter as tk
+        from unittest.mock import patch
+        from gd_core.translations import get_text
+        from ui_tk.code_gui import CodeAgentGUI
+
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with patch("tkinter.Tk", return_value=root), patch("ui_tk.code_gui.CodeAgentPanel"), \
+                patch("tkinter.messagebox.showwarning") as warning:
+            CodeAgentGUI(object(), lang="vi")
+        warning.assert_called_once_with(get_text("mode_code", "vi"), get_text("code_wip_warning", "vi"), parent=root)
+        self.assertIn("WIP", root.title())
+
     def test_skill_autocomplete_requires_whitespace(self):
         try:
             import tkinter as tk

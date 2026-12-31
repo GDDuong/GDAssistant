@@ -16,8 +16,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 import main
 
+os.environ.pop("GEMINI_API_KEY", None)
+
 CONFIG_KEYS = {
-    "model", "code_model", "share_chat_code_model", "theme", "hotkey",
+    "model", "code_model", "share_chat_code_model", "theme", "accent_color", "hotkey",
     "hotkey_voice", "hotkey_code", "language", "voice_device",
     "wake_word_enabled", "wake_phrase", "personality", "code_mode",
 }
@@ -32,6 +34,7 @@ def fresh():
 def test_defaults_without_files():
     fresh()
     assert set(main.load_app_config()) == CONFIG_KEYS
+    assert main.load_app_config()["accent_color"] == ""
     assert main.get_api_key() == ""
 
 
