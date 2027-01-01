@@ -38,13 +38,13 @@ def phrase_in_transcript(transcript: str, phrase: str, min_ratio: float = 0.75) 
     wanted = _normalize(phrase)
     if not heard or not wanted:
         return False
-    if wanted in heard:
+    if f" {wanted} " in f" {heard} ":
         return True
+    if " " not in wanted:
+        return False
     if difflib.SequenceMatcher(None, wanted, heard).ratio() >= min_ratio:
         return True
     wanted_words = wanted.split()
-    if len(wanted_words) == 1:
-        return False
     heard_words = heard.split()
     hits = sum(1 for word in wanted_words if word in heard_words)
     if hits / len(wanted_words) >= min_ratio:
@@ -203,6 +203,6 @@ class WakeWordListener:
                                 self.log(f"[WAKE ERROR] Wake callback failed: {error}")
 
     def _transcribe(self, clip: np.ndarray) -> str:
-        # Priming the decoder with the phrase biases the model toward hearing it correctly.
-        segments, _ = self._model.transcribe(clip, beam_size=1, initial_prompt=self.phrase)
+        # Whisper can omit a spoken prefix when it is also the initial prompt.
+        segments, _ = self._model.transcribe(clip, beam_size=1)
         return " ".join(seg.text for seg in segments).strip()

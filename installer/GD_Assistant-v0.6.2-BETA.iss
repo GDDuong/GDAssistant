@@ -1,15 +1,15 @@
-; GD Assistant v0.6.1-BETA offline installer.
+; GD Assistant v0.6.2-BETA offline installer.
 ;
 ; Packages the onedir PyInstaller build into a single Setup.exe with Start
 ; Menu/desktop shortcuts and an uninstaller. Build order:
 ;
-;   1. python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.1-BETA-Setup.spec
-;   2. iscc installer\GD_Assistant-v0.6.1-BETA.iss
+;   1. python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.2-BETA-Setup.spec
+;   2. iscc installer\GD_Assistant-v0.6.2-BETA.iss
 ;
-; Result: installer\Output\GD_Assistant-v0.6.1-BETA-Setup.exe
+; Result: installer\Output\GD_Assistant-v0.6.2-BETA-Setup.exe
 
 #define MyAppName "GD Assistant"
-#define MyAppVersion "v0.6.1-BETA"
+#define MyAppVersion "v0.6.2-BETA"
 #define MyAppPublisher "GDDuong"
 #define MyAppURL "https://github.com/GDDuong/GDAssistant"
 #define MyAppExeName "GD_Assistant.exe"
@@ -27,7 +27,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=Output
-OutputBaseFilename=GD_Assistant-v0.6.1-BETA-Setup
+OutputBaseFilename=GD_Assistant-v0.6.2-BETA-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

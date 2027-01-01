@@ -2,6 +2,24 @@
 
 All notable changes to GD Assistant are documented here.
 
+## v0.6.2-BETA
+
+### Highlights
+
+- **Attachments** — if a file becomes unreadable, Chat keeps your draft and tells you which file to check. PDFs are sent as documents, and Excel cells with mixed formatting keep their text in the right columns.
+- **Chat replies** — interrupted answers are marked as incomplete. If Chat switches to a fallback after using a tool, you still get the final answer. Gemini can match parallel tool results to the right calls.
+- **Voice** — Chat uses your saved microphone even after Whisper loads in the background. Microphone errors are visible, speech falls back to Windows playback when needed, and short wake words no longer trigger inside longer words.
+- **Shortcuts and timers** — a failed shortcut change keeps your working shortcut. Reusing a timer name replaces the earlier alarm, and the reminder still appears if the beep fails.
+- **Desktop actions** — Chat recognizes more app names, reports when it can’t focus a window, and keeps clicks at the screen edge inside the display. Blank memory entries are rejected.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI warn you when you enter Code Mode. Only use a disposable copy of your project.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6.1-BETA...v0.6.2-BETA
+
+---
+
 ## v0.6.1-BETA
 
 ### Highlights

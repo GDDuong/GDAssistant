@@ -1,6 +1,6 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.6.1-BETA**.
+> A Windows desktop assistant powered by Google Gemini — currently in **v0.6.2-BETA**.
 
 GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
 
@@ -213,13 +213,13 @@ This release ships as a portable Windows EXE built with PyInstaller. You can als
 ### 1. Portable exe
 
 ```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.1-BETA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.2-BETA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.6.1-BETA.exe
+dist\GD_Assistant-v0.6.2-BETA.exe
 ```
 
 ### 2. Offline installer
@@ -227,29 +227,29 @@ dist\GD_Assistant-v0.6.1-BETA.exe
 Build the folder package first, then wrap it with Inno Setup (`iscc` is installed with Inno Setup, add it to `PATH` or use its full path):
 
 ```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.1-BETA-Setup.spec
-iscc installer\GD_Assistant-v0.6.1-BETA.iss
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.2-BETA-Setup.spec
+iscc installer\GD_Assistant-v0.6.2-BETA.iss
 ```
 
 The finished installer is created at:
 
 ```text
-installer\Output\GD_Assistant-v0.6.1-BETA-Setup.exe
+installer\Output\GD_Assistant-v0.6.2-BETA-Setup.exe
 ```
 
 ### 3. Web installer
 
-A small downloader that fetches the portable exe from the GitHub Release at install time, so upload `dist\GD_Assistant-v0.6.1-BETA.exe` to the release first, then build with its SHA-256 baked in for integrity checking:
+A small downloader that fetches the portable exe from the GitHub Release at install time, so upload `dist\GD_Assistant-v0.6.2-BETA.exe` to the release first, then build with its SHA-256 baked in for integrity checking:
 
 ```powershell
-powershell -Command "(Get-FileHash 'dist\GD_Assistant-v0.6.1-BETA.exe' -Algorithm SHA256).Hash"
-iscc /DPortableSHA256=<hash-from-above> installer\GD_Assistant-v0.6.1-BETA-Web.iss
+powershell -Command "(Get-FileHash 'dist\GD_Assistant-v0.6.2-BETA.exe' -Algorithm SHA256).Hash"
+iscc /DPortableSHA256=<hash-from-above> installer\GD_Assistant-v0.6.2-BETA-Web.iss
 ```
 
 The finished installer is created at:
 
 ```text
-installer\Output\GD_Assistant-v0.6.1-BETA-WebSetup.exe
+installer\Output\GD_Assistant-v0.6.2-BETA-WebSetup.exe
 ```
 
 ## Tests
@@ -267,8 +267,8 @@ The Code Mode suite uses temporary projects for workspace-boundary, snapshot/und
 
 ## Project Status
 
-**Current version:** `v0.6.1-BETA`
+**Current version:** `v0.6.2-BETA`
 
 GD Assistant is an active beta project on the road to v1.0. Features, supported Gemini models, local tools, and safety rules may evolve as the project is tested and improved.
 
-See [CHANGELOG.md](CHANGELOG.md) for v0.6.1-BETA release notes.
+See [CHANGELOG.md](CHANGELOG.md) for v0.6.2-BETA release notes.
