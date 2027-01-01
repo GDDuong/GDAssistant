@@ -200,3 +200,7 @@ dist\GD_Assistant-v0.7.2-BETA.exe
 ## Development
 
 Qt (PySide6) is the default desktop on `main`. The Windows package still includes Tcl/Tk for compatibility. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
+
+## License
+
+GD Assistant is available under the [MIT License](LICENSE). Third-party components retain their own licenses.

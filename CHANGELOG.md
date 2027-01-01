@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Added the [MIT License](LICENSE) for GD Assistant.
+
 - Press Escape to stop the current reply without discarding your draft.
 
 - Pin and unpin chats from the sidebar menu. Pinned chats stay above other matches.
