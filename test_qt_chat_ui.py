@@ -34,6 +34,54 @@ class ChatUiTests(unittest.TestCase):
         self.app.processEvents()
         return w
 
+    def test_greetings_follow_local_calendar_and_time(self):
+        from datetime import datetime
+        from ui_qt.greetings import home_greeting
+        with patch("ui_qt.greetings.choice", side_effect=lambda options: options[0]) as pick:
+            for hour, greeting in [(4, "Still up?"), (5, "Good morning!"),
+                                   (12, "Good afternoon!"), (17, "Good evening!"),
+                                   (22, "One more thing tonight?")]:
+                self.assertEqual(home_greeting("en", now=datetime(2027, 3, 1, hour)), greeting)
+                self.assertIn("New week, new goals?", pick.call_args.args[0])
+                self.assertIn("New month, new plans?", pick.call_args.args[0])
+            home_greeting("en", now=datetime(2027, 3, 6))
+            choices = pick.call_args.args[0]
+            self.assertIn("Happy weekend!", choices)
+            self.assertIn("Plans for Mar 6?", choices)
+            self.assertIn("What’s on for Saturday?", choices)
+            self.assertEqual(home_greeting("en", "Happy New Year!", datetime(2028, 1, 1)), "Hello, 2028!")
+            self.assertIn("Việt Nam", home_greeting("vi", now=datetime(2027, 9, 2)))
+            self.assertEqual(home_greeting("en", now=datetime(2027, 12, 25)), "Merry Christmas!")
+
+    def test_recent_greetings_survive_reopening_on_a_holiday(self):
+        from datetime import datetime
+        from ui_qt.greetings import next_greeting
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, APPDATA=folder), \
+                patch("ui_qt.greetings.datetime") as clock:
+            clock.now.return_value = datetime(2027, 1, 1, 10)
+            for lang in ("en", "vi"):
+                seen = []
+                for _ in range(160):
+                    heading = next_greeting(lang, "")
+                    self.assertNotIn(heading, seen[-80:])
+                    seen.append(heading)
+                self.assertGreaterEqual(len(set(seen)), 81)
+
+    def test_new_chat_changes_heading_without_touching_drafts(self):
+        for lang in ("en", "vi"):
+            w = self.chat(lang)
+            for _ in range(5):
+                old = w.home_heading.text()
+                w.apply_op("clear")
+                self.assertNotEqual(old, w.home_heading.text())
+            heading = w.home_heading.text()
+            w.input_box.setPlainText("unfinished")
+            w.hide()
+            w.show()
+            self.app.processEvents()
+            self.assertEqual(w.home_heading.text(), heading)
+            self.assertEqual(w.input_box.toPlainText(), "unfinished")
+
     def test_browser_links_survive_stream_and_theme_change(self):
         from PySide6.QtCore import QUrl
         w = self.chat()

@@ -84,6 +84,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui_qt.contrast import text_on
+from ui_qt.greetings import next_greeting
 
 from gd_core.chat_models import context_limit, efforts
 from gd_core.translations import get_text
@@ -958,7 +959,7 @@ class ChatWindow(QWidget):
         home_layout.setContentsMargins(0, 6, 0, 6)
         home_layout.setSpacing(0)
         home_layout.addStretch(1)
-        self.home_heading = QLabel(get_text("home_heading", self._lang))
+        self.home_heading = QLabel()
         self.home_heading.setObjectName("homeHeading")
         self.home_heading.setWordWrap(True)
         self.home_heading.setAlignment(Qt.AlignCenter)
@@ -1176,7 +1177,12 @@ class ChatWindow(QWidget):
         else:
             self._page_effect.setOpacity(1.0)
 
+    def _refresh_greeting(self):
+        self.home_heading.setText(next_greeting(self._lang, self.home_heading.text()))
+
     def _show_home(self) -> None:
+        if self.isVisible():
+            self._refresh_greeting()
         self._transition_page("home")
 
     def _show_chat(self) -> None:
@@ -1607,6 +1613,8 @@ class ChatWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if self._home and hasattr(self, "home_heading") and (not self.home_heading.text() or not self.input_box.toPlainText()):
+            self._refresh_greeting()
         if not self._reduced_motion and self._glow_anim.state() == QAbstractAnimation.Stopped:
             self._advance_glow()
 

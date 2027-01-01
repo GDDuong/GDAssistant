@@ -2,7 +2,7 @@
 
 GD Assistant is a Windows desktop assistant for text and voice conversations with Gemini. Ask about a file, get help with what’s on screen or run a supported desktop action.
 
-**[Download v0.7.1-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.1-BETA/GD_Assistant-v0.7.1-BETA.exe)** · [Release notes](CHANGELOG.md) · [Source on main](https://github.com/GDDuong/GDAssistant/tree/main)
+**[Download v0.7.2-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.2-BETA/GD_Assistant-v0.7.2-BETA.exe)** · [Release notes](CHANGELOG.md) · [Source on main](https://github.com/GDDuong/GDAssistant/tree/main)
 
 ## Get started
 
@@ -12,6 +12,8 @@ GD Assistant is a Windows desktop assistant for text and voice conversations wit
 
 ## What’s new in the Qt beta
 
+- **Local greetings** vary with your clock, weekday, date and selected holidays. The app remembers the last 80 greetings per language across restarts and avoids repeating them. They use no Gemini tokens.
+- **Parallel chats** let you draft the next message while a reply streams, or switch to another chat and send a separate request. Stop affects only the selected chat.
 - **Context usage** appears in the Chat footer. Hover for token counts. A tilde marks estimates based on chat text. Hide the meter in **Settings → Technical**.
 - **Thinking effort** is the first item in the model menu and is also available in **Settings → Technical**. Options depend on the model. Changing models restores Default. Unknown models use provider defaults and show token counts without a percentage.
 - **Faster tool requests** skip unnecessary Skills scans. Common clock and system stats questions run locally with the default personality, no attachments and no active Skills.
@@ -143,6 +145,7 @@ This includes:
 ```text
 api.json       Gemini API key
 config.json    Models, theme, language, hotkey, microphone, and personality
+greetings.ini  Recent Home headings for each language
 memory.json    Persistent assistant memory
 history\       Saved chat and code conversations (one JSON file each)
 ```
@@ -185,13 +188,13 @@ Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7.1-BETA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7.2-BETA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.7.1-BETA.exe
+dist\GD_Assistant-v0.7.2-BETA.exe
 ```
 
 ## Development
