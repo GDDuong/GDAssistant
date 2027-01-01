@@ -1,16 +1,27 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — **v0.7.1-BETA**.
+GD Assistant is a Windows desktop assistant for text and voice conversations with Gemini. Ask about a file, get help with what’s on screen or run a supported desktop action.
 
-GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
+**[Download v0.7.1-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.1-BETA/GD_Assistant-v0.7.1-BETA.exe)** · [Release notes](CHANGELOG.md) · [Qt source](https://github.com/GDDuong/GDAssistant/tree/qt)
 
-Gemini is the **brain**; GD Assistant is the **local hands**. The application keeps control of which local actions are available and reports their actual success or failure before Gemini responds.
+## Get started
 
-## Highlights
+1. Run the portable EXE. Python is only required when running from source.
+2. Enter your Gemini API key in setup, choose a model and configure your preferred shortcuts. Voice input downloads the Whisper model on first use.
+3. Press **Ctrl+Alt+G** by default to bring up Chat. Try “What time is it?” for a local answer or attach a document and ask for a summary.
 
-- **Local answers** — ask "What time is it?" or "System stats" with the default personality and no attachments or active Skills. These exact requests run locally.
-- **Context usage** — hover over the Chat footer to see counts. A tilde marks estimates from text alone. Attachments, system instructions and tool results can make actual usage higher. Hide it in Settings under Technical.
-- **Thinking effort** — open the Chat model menu or Settings under Technical. Changing the model resets effort to Default. Unknown model IDs use provider defaults and show a token count without a percentage.
+## What’s new in the Qt beta
+
+- **Context usage** appears in the Chat footer. Hover for token counts. A tilde marks estimates based on chat text. Hide the meter in **Settings → Technical**.
+- **Thinking effort** is the first item in the model menu and is also available in **Settings → Technical**. Options depend on the model. Changing models restores Default. Unknown models use provider defaults and show token counts without a percentage.
+- **Faster tool requests** skip unnecessary Skills scans. Common clock and system stats questions run locally with the default personality, no attachments and no active Skills.
+- **Conversations** keep separate unsent drafts until you quit. Restore archived chats, open a selection with Enter and remove individual attachments before sending.
+
+**Privacy** — Gemini receives prompts and relevant context, including screenshots when Chat uses the screenshot tool. Hide sensitive information before asking about your screen. Voice transcription runs locally. The transcript goes to Gemini for model requests.
+
+**Code Mode is WIP.** Development is paused. Use a disposable project copy for the GUI or CLI.
+
+## Everyday features
 
 - **Chat Mode** — a desktop chat interface with optional voice input and spoken replies.
 - **Wake word** — say your summoning sentence (default "hey assistant") to start a hands-free voice conversation.
@@ -18,7 +29,7 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 - **Chat history** — saved conversations in a collapsible sidebar for both modes, archived or reopened anytime.
 - **Live streaming** — replies appear token-by-token with a Stop button; typed replies render markdown while voice replies stay plain.
 - **File attachments** — a **+** button next to the text box inserts one or more files into your next message in both Chat and Code Mode; text and Office documents (Word/Excel/PowerPoint) are quoted in full while images/PDFs are sent for the model to see.
-- **Light and Dark themes** — choose the appearance you prefer in Settings.
+- **Light, Dark and OLED themes** — choose the appearance you prefer in Settings.
 - **Flexible Gemini models** — let Chat and Code Mode share one model, or configure a different model for each.
 - **Local memory** — save and retrieve preferences or facts between sessions.
 - **Controlled desktop tools** — approved app launching, system information, screenshots, file search, and more.
@@ -83,7 +94,7 @@ In **File → Settings**, you can:
 - Select a common Gemini model or type a custom model name.
 - Choose whether Chat and Code Mode use the same model.
 - Set a separate Code model when shared models are turned off.
-- Choose **Dark** or **Light** appearance.
+- Choose **Dark**, **Light** or **OLED** appearance.
 - Set the global hotkey, language, and assistant personality.
 
 The Code CLI can also temporarily switch models with `/model <name>` without changing your saved settings.
@@ -183,10 +194,6 @@ The finished build is created at:
 dist\GD_Assistant-v0.7.1-BETA.exe
 ```
 
-## Project Status
+## Development
 
-**Current version:** `v0.7.1-BETA`
-
-The Qt desktop is available in beta. Chat Mode is the current development focus. For the beta, use the [latest release](https://github.com/GDDuong/GDAssistant/releases/latest).
-
-See [CHANGELOG.md](CHANGELOG.md) for release notes.
+The Qt desktop uses PySide6. The Windows package still includes Tcl/Tk for compatibility. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
