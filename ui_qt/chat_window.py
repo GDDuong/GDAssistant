@@ -1793,6 +1793,7 @@ class ChatWindow(QWidget):
                 bool(data.get("append")),
             )
         elif op == "inputs":
+            self.actions_bar.set_enabled(bool(data.get("enabled", True)))
             self._set_inputs(bool(data.get("enabled", True)))
         elif op == "send_mode":
             self._set_send_mode(bool(data.get("stop")))

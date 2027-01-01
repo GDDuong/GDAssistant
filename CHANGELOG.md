@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Edit and resend a prompt in a new chat with the preceding conversation intact. Files are not reattached automatically.
+
 - Copy a full response or pick a fenced code block to copy without Markdown fences.
 
 - Added the [MIT License](LICENSE) for GD Assistant.

@@ -3,7 +3,7 @@ import re
 
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QTextBlockFormat, QTextCursor
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QInputDialog, QHBoxLayout, QMenu, QPushButton, QWidget
 
 from gd_core.translations import get_text
 
@@ -30,6 +30,8 @@ class MessageActions:
         self.chat = chat
         self.view = chat.transcript
         self.rows = []
+        self.prompt = -1
+        self.enabled = True
         self.refresh = QTimer(self.view)
         self.refresh.setSingleShot(True)
         self.refresh.timeout.connect(self.position)
@@ -45,6 +47,22 @@ class MessageActions:
             row.hide()
             row.deleteLater()
         self.rows.clear()
+        self.prompt = -1
+
+    def set_enabled(self, enabled):
+        self.enabled = enabled
+        for _, row, _ in self.rows:
+            for btn in row.findChildren(QPushButton):
+                if btn.property("resend"):
+                    btn.setEnabled(enabled)
+
+    def edit(self, index, text):
+        source = self.chat.sidebar._current
+        edited, ok = QInputDialog.getMultiLineText(
+            self.chat, get_text("edit", self.chat._lang), get_text("edit_note", self.chat._lang), text,
+        )
+        if ok and edited.strip():
+            self.chat.event.emit("resend", (source, index, edited.strip()))
 
     def position(self):
         viewport = self.view.viewport()
@@ -58,7 +76,9 @@ class MessageActions:
             row.setVisible(-row.height() < y < viewport.height())
 
     def add(self, text, user=False):
-        if user or not text:
+        if user:
+            self.prompt += 1
+        if not text:
             return
         row = QWidget(self.view.viewport())
         row.hide()
@@ -92,10 +112,16 @@ class MessageActions:
                 menu.addAction(title).triggered.connect(lambda checked, value=content: copy(btn, value))
             menu.popup(btn.mapToGlobal(QPoint(0, btn.height())))
 
-        button("copy_reply", lambda btn: copy(btn, text))
-        blocks = list(code_blocks(text))
-        if blocks:
-            button("copy_code", choose_code)
+        index = self.prompt
+        if user:
+            edit = button("edit", lambda _: self.edit(index, text))
+            edit.setProperty("resend", True)
+            edit.setEnabled(self.enabled)
+        else:
+            button("copy_reply", lambda btn: copy(btn, text))
+            blocks = list(code_blocks(text))
+            if blocks:
+                button("copy_code", choose_code)
         row.adjustSize()
         block = self.view.document().lastBlock().previous()
         fmt = QTextBlockFormat()

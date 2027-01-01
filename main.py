@@ -1903,6 +1903,30 @@ def launch_chat_ui(
             service.chat_op("focus_input")
         root.after(0, finish)
 
+    def resend(source, prompt_index, edited):
+        if not inputs_enabled or not current_conv or current_conv["id"] != source:
+            return
+        original = store.load_conversation(source)
+        if not original or original.get("type") != "chat":
+            return
+        messages = original.get("messages", [])
+        prompts = [i for i, msg in enumerate(messages) if msg.get("role") == "user"]
+        if not 0 <= prompt_index < len(prompts):
+            return
+        pos = prompts[prompt_index]
+        text = edited.strip()
+        if not text or text.lower() in {"/quit", "/exit"}:
+            return
+        if pending_files:
+            service.notice(get_text("edit", lang), get_text("clear_files_first", lang), "warning")
+            return
+        branch = store.create_conversation("chat", title=text[:48])
+        branch["messages"] = messages[:pos]
+        branch["skills"] = selected_skills()
+        store.save_conversation(branch)
+        apply_chat_conversation(branch)
+        submit_message(text)
+
     def submit_message(text: str) -> None:
         if not inputs_enabled:
             return
@@ -2207,7 +2231,9 @@ def launch_chat_ui(
     def handle_chat_event(op: str, payload: Any) -> None:
         """Dispatch a gesture from the Qt chat window (always on the controller thread)."""
         nonlocal sidebar_archived, model, code_controller, effort
-        if op == "send":
+        if op == "resend":
+            resend(*payload)
+        elif op == "send":
             submit_message(str(payload or ""))
         elif op == "stop":
             stop_current_request()

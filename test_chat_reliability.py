@@ -222,6 +222,22 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_edit_branches_without_losing_history_or_draft(self):
+        self.submit("keep")
+        self.submit("replace")
+        self.submit("later")
+        original = self.window.sidebar._current
+        self.window.input_box.setPlainText("draft")
+        with patch("ui_qt.message_actions.QInputDialog.getMultiLineText", return_value=("edited", True)):
+            self.window.actions_bar.edit(1, "replace")
+        work = self.thread.call_args.kwargs
+        work["target"](*work["args"])
+        branch = self.store.load_conversation(self.window.sidebar._current)
+        self.assertEqual([m["content"] for m in branch["messages"]], ["keep", "first answer", "edited", "first answer"])
+        self.assertEqual(len(self.store.load_conversation(original)["messages"]), 6)
+        self.event("sidebar_open", original)
+        self.assertEqual(self.window.input_box.toPlainText(), "draft")
+
     def test_pins_persist_and_sort_first(self):
         a = self.store.create_conversation("chat", "Chat A")
         b = self.store.create_conversation("chat", "Chat B")
