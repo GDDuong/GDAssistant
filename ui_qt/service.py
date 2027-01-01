@@ -1,21 +1,5 @@
-"""Qt UI service: run the Qt layer (voice orb, chat window, menu popups,
-settings and skills windows) beside the Tk application.
-
-Tk owns the main thread, so Qt gets its own daemon thread with a
-QApplication and event loop. Qt allows a single QApplication per process, so
-every Qt window — the orb, the chat window, the File/Mode popup menus, the
-settings window — lives in this one thread. Commands (show_state/set_level/
-show_menu/open_settings/open_chat_window/chat_op/hide) are safe to call from
-ANY thread (Tk mainloop, voice worker, wake listener): they travel over
-queued Qt signals and are applied on the Qt thread only.
-
-The service is created lazily on first use, so text-only sessions never pay
-for a second UI toolkit (migration-safe: the legacy Tk app is untouched and
-keeps working if Qt is unavailable).
-
-Callbacks registered via on_expand/on_menu_trigger/on_settings_saved/
-on_skills_changed run on the Qt thread; the Tk side must hop back with
-root.after before touching Tk widgets (see _orb_raise_main_window in main.py).
+"""Qt widgets live on the service thread. Workers and the controller use
+queued signals. Controller callbacks post back to the launcher loop.
 """
 
 from __future__ import annotations
@@ -52,6 +36,7 @@ class _Bridge(QObject):
     noticeRequested = Signal(str, str, str)
     chatRaiseRequested = Signal()
     codeRaiseRequested = Signal()
+    chatPermissionRequested = Signal(str, object, object)
     approvalRequested = Signal(str, str, object)
     wizardRequested = Signal(dict, object)
 
@@ -62,10 +47,10 @@ class QtUiService:
         self._bubble = None
         self._reduced_motion = reduced_motion
         # Resolved on the Qt thread (QScreen needs the QApplication); read by
-        # the Tk side for the --debug line after _ready.wait().
+        # the controller for the --debug line after _ready.wait().
         self.motion_tick_ms = 0
         # The bridge must have QT-thread affinity or its queued slots would
-        # wait on an event loop that never runs (it was made in the Tk thread).
+        # wait on an event loop that never runs (it was made in the controller thread).
         self._bridge = None
         self._menu = None  # keeps the posted PopupMenu alive until it hides
         self._settings_window = None
@@ -84,7 +69,7 @@ class QtUiService:
 
     def _run(self) -> None:
         app = QApplication.instance() or QApplication([])
-        # The Tk app owns the process lifetime: closing the settings window
+        # The controller owns the process lifetime: closing the settings window
         # (or any other Qt window — the orb is a Qt.Tool and never counts)
         # must not end this event loop, or every later menu/settings call
         # silently lands in a queue nobody drains (the "after closing
@@ -104,6 +89,7 @@ class QtUiService:
         bridge.noticeRequested.connect(self._apply_notice)
         bridge.chatRaiseRequested.connect(self._apply_chat_raise)
         bridge.codeRaiseRequested.connect(self._apply_code_raise)
+        bridge.chatPermissionRequested.connect(self._chat_permission)
         bridge.approvalRequested.connect(self._apply_approval)
         bridge.wizardRequested.connect(self._apply_wizard)
         self._bridge = bridge
@@ -218,7 +204,7 @@ class QtUiService:
             self._skills_window = None
 
     def _apply_wizard(self, payload: dict, completion: dict) -> None:
-        # Runs on the Qt thread; the Tk side blocks on completion["event"].
+        # Runs on the Qt thread; the controller blocks on completion["event"].
         try:
             dialog = WizardDialog(payload)
             dialog.exec()
@@ -242,7 +228,7 @@ class QtUiService:
     def _apply_chat(self, op: str, payload) -> None:
         if self._chat_window is None:
             # Only "open" may create the window: every later op is a gesture
-            # from the Tk logic, which can only exist after the window did.
+            # from the controller, which can only exist after the window did.
             if op != "open":
                 return
             data = payload if isinstance(payload, dict) else {}
@@ -300,6 +286,49 @@ class QtUiService:
         window.raise_()
         window.activateWindow()
 
+    def _chat_permission(self, prompt: str, stop_event, completion: dict) -> None:
+        from gd_core.translations import get_text
+        from ui_qt.skills_window import build_stylesheet
+
+        window = self._chat_window
+        if window is None or (stop_event and stop_event.is_set()):
+            completion["event"].set()
+            return
+        lang = window._lang
+        box = QMessageBox(window)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.setObjectName("chatPermission")
+        box.setStyleSheet(build_stylesheet(window._palette).replace("#skillsRoot", "#chatPermission"))
+        box.setWindowTitle("GD Assistant")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(get_text("chat_confirm", lang))
+        box.setInformativeText(prompt)
+        block = box.addButton(get_text("chat_block", lang), QMessageBox.RejectRole)
+        allow = box.addButton(get_text("chat_allow", lang), QMessageBox.AcceptRole)
+        box.setDefaultButton(block)
+        box.setEscapeButton(block)
+
+        def finished(_result):
+            completion["value"] = box.clickedButton() is allow and not (stop_event and stop_event.is_set())
+            completion["event"].set()
+
+        box.finished.connect(finished)
+        # Keep the Chat Stop button reachable during the decision.
+        box.setWindowModality(Qt.NonModal)
+        if stop_event is not None:
+            timer = QTimer(box)
+            timer.timeout.connect(lambda: box.reject() if stop_event.is_set() else None)
+            timer.start(100)
+        QTimer.singleShot(300_000, box, box.reject)
+        box.show()
+
+    def request_chat_permission(self, prompt: str, stop_event=None) -> bool:
+        if self._bridge is None or not self._thread.is_alive() or threading.current_thread() is self._thread:
+            return False
+        completion = {"event": threading.Event(), "value": False}
+        self._bridge.chatPermissionRequested.emit(prompt, stop_event, completion)
+        return completion["event"].wait(timeout=300) and bool(completion["value"])
+
     def _apply_approval(self, title: str, details: str, completion: dict) -> None:
         try:
             parent = self._code_window if self._code_window is not None and self._code_window.isVisible() else self._chat_window
@@ -326,6 +355,7 @@ class QtUiService:
         )
         box = QMessageBox(parent)
         box.setWindowTitle(title)
+        box.setTextFormat(Qt.PlainText)
         box.setText(text)
         box.setIcon(
             {"error": QMessageBox.Critical, "warning": QMessageBox.Warning}.get(
@@ -407,7 +437,7 @@ class QtUiService:
 
     def on_chat_event(self, callback) -> None:
         """Called (Qt thread) with every chat-window gesture: send/stop/mic/
-        attach_files/menu/close/sidebar_* — the Tk side hops with root.after."""
+        attach_files/menu/close/sidebar_* — the controller hops with root.after."""
         self._chat_event_cb = callback
 
     def open_code_window(self, payload: dict) -> None:
@@ -444,7 +474,7 @@ class QtUiService:
 
     def _ensure_running(self) -> None:
         # A dead loop would swallow the queued signal silently; raising here
-        # makes the Tk side fall back to its own menus/dialog instead.
+        # makes the controller fall back to its own menus/dialog instead.
         if not self._thread.is_alive():
             raise RuntimeError("Qt UI thread is not running")
 

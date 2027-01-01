@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui_qt.contrast import text_on
+
 from gd_core.code_settings import (
     normalize_code_settings,
     permission_mode_from_label,
@@ -81,7 +83,7 @@ def build_stylesheet(palette: dict[str, str]) -> str:
     QListWidget {{ background: transparent; border: none; outline: none; }}
     QListWidget::item {{ padding: 8px 12px; border-radius: 8px; }}
     QListWidget::item:hover {{ background: {palette["button"]}; }}
-    QListWidget::item:selected {{ background: {palette["accent"]}; color: white; }}
+    QListWidget::item:selected {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; }}
     QLineEdit, QPlainTextEdit, QComboBox, QSpinBox {{
         background: {palette["input"]};
         color: {palette["foreground"]};
@@ -89,7 +91,7 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         border-radius: 8px;
         padding: 6px 8px;
         selection-background-color: {palette["accent"]};
-        selection-color: white;
+        selection-color: {text_on(palette["accent"])};
     }}
     QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 1px solid {palette["accent"]}; }}
     QLineEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: {palette["muted"]}; }}
@@ -101,7 +103,7 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         color: {palette["foreground"]};
         border: 1px solid {palette["border"]};
         selection-background-color: {palette["accent"]};
-        selection-color: white;
+        selection-color: {text_on(palette["accent"])};
         outline: none;
     }}
     QCheckBox, QRadioButton {{ spacing: 8px; }}
@@ -117,13 +119,13 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         padding: 8px 18px;
     }}
     QPushButton:hover {{ background: {palette["button_active"]}; }}
-    QPushButton#accent {{ background: {palette["accent"]}; color: white; font-weight: 600; }}
-    QPushButton#accent:hover {{ background: {palette["accent_active"]}; }}
+    QPushButton#accent {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; font-weight: 600; }}
+    QPushButton#accent:hover {{ background: {palette["accent_active"]}; color: {text_on(palette["accent_active"])}; }}
     """
 
 
 class ToggleSwitch(QAbstractButton):
-    """On/off pill whose ON state carries a white check — fill alone read as
+    """On/off pill whose ON state carries a contrasting check — fill alone read as
     ambiguous. Fully painted (no stylesheet): track, sliding knob, check."""
 
     TRACK_W = 36
@@ -165,7 +167,7 @@ class ToggleSwitch(QAbstractButton):
         knob_d = self.TRACK_H - 6
         knob_x = track.right() - knob_d - 3 if on else track.left() + 3
         knob = QRectF(knob_x, track.center().y() - knob_d / 2, knob_d, knob_d)
-        painter.setBrush(QColor("white"))
+        painter.setBrush(QColor(text_on(self._accent) if on else "white"))
         if on:
             painter.setPen(Qt.NoPen)
         else:
@@ -173,7 +175,7 @@ class ToggleSwitch(QAbstractButton):
             painter.setPen(QPen(QColor(0, 0, 0, 45), 1))
         painter.drawEllipse(knob)
         if on:
-            painter.setPen(QPen(QColor("white"), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.setPen(QPen(QColor(text_on(self._accent)), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.setBrush(Qt.NoBrush)
             check = QPainterPath()
             check.moveTo(track.left() + 7, track.center().y() + 0.5)

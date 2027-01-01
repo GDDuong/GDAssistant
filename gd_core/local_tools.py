@@ -194,7 +194,7 @@ def get_system_stats() -> ToolResult:
         An authoritative SUCCESS or FAILURE status and a user-safe message.
     """
     try:
-        cpu_percent = psutil.cpu_percent(interval=0.5)
+        cpu_percent = psutil.cpu_percent(interval=0.1)
         memory = psutil.virtual_memory()
         disk = psutil.disk_usage(str(Path.home().anchor or "/"))
     except (OSError, psutil.Error):

@@ -41,7 +41,7 @@ Only sequential analysis ran against the API. Both follow-up live runs completed
 ### Environment and reproduction
 
 - Native Windows Qt passed. The offscreen plugin failed the chat bubble width ordering assertion. Keep the assertion and use `QT_QPA_PLATFORM=windows` for the full suite.
-- The default Python process could import tkinter but failed to create a root because it could not find `init.tcl`. Both installed Tcl DLLs contain their matching libraries as ZIP resources. The final run used a temporary extraction and process-local variables only. This also matters to the Qt launcher, which still constructs a Tk root. Verify clean-machine startup before release.
+- The default Python process could import tkinter but failed to create a root because it could not find `init.tcl`. Both installed Tcl DLLs contain their matching libraries as ZIP resources. The final run used a temporary extraction and process-local variables only. The original launcher needed this workaround. The current Qt Chat controller runs without a Tk root. Verify clean-machine startup before release.
 - To repeat that workaround for this Python installation in PowerShell, run the following in the same shell as the tests. It leaves the installation unchanged.
 
 ```powershell
@@ -52,7 +52,7 @@ $env:TCL_LIBRARY = Join-Path $runtime 'tcl_library'
 $env:TK_LIBRARY = Join-Path $runtime 'tk_library'
 ```
 
-- Without Tk, `python -B test_qt_smoke.py --qt-only` explicitly omits four integration checks. Run the full command for launch coverage. The separate legacy script reports Tk initialization failures as skips.
+- For a widget-only run, `python -B test_qt_smoke.py --qt-only` explicitly omits four integration checks. Run the full command for launch coverage. The separate legacy script reports Tk initialization failures as skips.
 - In the initial pre-fix probe, the checkout answered the live request but left its JSON checkpoint at running. The historical HTTP missing-signature rejection did not recur. Offline comparisons reproduced dropped signed parts, changed order and incomplete response IDs. An early disposable harness also hit Windows file locking on temporary-directory cleanup. The new test avoids changing the process directory and exited cleanly.
 
 ## Earlier handover (historical results below)
@@ -110,3 +110,12 @@ Root cause: the test's hardcoded `CONFIG_KEYS` (test_config_smoke.py:19-23) omit
 - `test_code_mode.py` still exercises the legacy Tk `CodeAgentPanel` (`ui_tk/code_gui.py`), which is dead at runtime on `qt` — test signal partly targets superseded code. Retargeting those UiTests onto `CodeModeController`/`CodeWindow` is a worthwhile but separate task.
 - Reduced-motion path is smoke-checked via `test_qt_smoke.py`'s "reduced motion" case, but `_system_reduced_motion()`'s OS-read behavior is not unit-tested (it depends on live OS animation settings).
 - Provider-swap (non-Gemini) has no test, since only one provider exists.
+
+
+## Local v0.7-BETA candidate | 2027-01-01
+
+Built from the disposable integration rehearsal with Qt Chat improvements and exact local clock and stats shortcuts. No branch merge or release occurred.
+
+Run each script separately with python -B. All 93 checks passed across test_chat_reliability.py (27), test_chat_tools.py (15), test_skills.py (8), test_config_smoke.py (5), test_qt_chat_ui.py (11) and test_qt_smoke.py (27). test_packaging.py passed against the one-file EXE. An isolated profile with a dummy key answered a terminal clock question. The offscreen desktop reached a Qt animation tick and Faster-Whisper readiness from cached weights.
+
+Still to verify on a clean Windows profile: first download of speech weights, interactive desktop actions, installer and upgrade flows. The web installer needs a published asset and its matching hash. Code Mode remains WIP.

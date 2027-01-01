@@ -2,6 +2,39 @@
 
 > **Current priority — Chat Mode (2026-12-29).** All Code Mode development is paused on `main` and `qt`. Both the GUI and CLI remain available as WIP. Treat all Code Mode tasks below as deferred until the project owner resumes work.
 
+## Current plan for the Qt update and v1.0 · January 1, 2027
+
+Use this sequence for planning. Sections 1–9 retain the original roadmap and handoff notes. Their v0.4 baseline and unchecked boxes are historical. The last public versions are v0.6.2-BETA on main and v0.6.1-ALPHA on qt. The milestones below are proposals. No version or release date is reserved.
+
+### v0.7 candidate · Make Qt the primary desktop
+
+- [x] Rehearse the integration away from both branches. Compare the two release histories, preserve the beta installer sources, and exercise a disposable beta profile in both directions. See the [Chat UI audit and merge rehearsal](QA-v0.6.1-ALPHA-UI.md).
+- [ ] Resolve the 18 conflicts again against the final reviewed commits. Check paused Code Mode files against both parents with their owner. Preserve the WIP entry warnings. Do not silently replace either branch's safety fixes.
+- [ ] Verify Home, history, drafts, file removal, voice, Skills, confirmation and Stop on a physical Windows desktop. Include English and Vietnamese, three themes, high contrast, reduced motion, 125–200% scaling and multiple monitors.
+- [ ] Make an explicit rollback copy of the profile before upgrading. Install over beta, then roll back on a clean Windows test machine. Check start menu shortcuts, startup, the tray, microphone selection, history, memory, saved Skills and the voice model cache. Compare release asset checksums and verify that a rejected upgrade leaves beta usable.
+- [ ] Publish a single consistent version only after the portable EXE, both installer recipes, runtime title, documentation and changelog agree. Keep the old beta downloadable.
+
+### v0.8 · Finish desktop parity and make actions understandable
+
+- [ ] Complete keyboard navigation and visible focus. Add a discoverable conversation actions menu and search by title and message. Ensure search respects the archive filter and never changes the selected chat on its own.
+- [ ] Replace the separate tray implementation with a localized Qt tray menu after testing restore, exit and Explorer restart. Unify the first-run, settings and permission dialogs. Retire Tcl/Tk only after the CLI fallback and legacy dependencies have a tested replacement.
+- [ ] Add a tool activity view showing requested, approved, blocked, cancelled and completed actions. Keep sensitive arguments out of logs and make the difference between stopping a reply and undoing an action clear.
+- [ ] Add offline Windows CI for Chat, settings, UI layout, packaging and profile compatibility. Keep live provider checks opt-in.
+
+### v0.9 · Voice and everyday tasks
+
+- [ ] Show when wake listening is active and provide a one-click pause. Measure missed and unintended activations with real microphones. Keep the global shortcut available.
+- [ ] Offer Vietnamese transcription and speech with an optional multilingual model download. Show its size and allow cancellation. English voice must keep working offline.
+- [ ] Extend existing timers to reminders with clear behavior after app restart. Add a small result card for timers and system status. Trial user-defined routines only after every step respects existing confirmation and cancellation controls.
+
+### v1.0 release candidate · Reliability, privacy and distribution
+
+- [ ] Measure cold start, idle CPU and memory, hotkey-to-listening and response latency on documented hardware. Use the original targets in section 4 and publish the measured results.
+- [ ] Audit permissions, credential storage and profile migration. Add a redacted diagnostics export with a preview. Verify English and Vietnamese help, privacy disclosures and accessibility with a screen reader.
+- [ ] Test stable and prerelease update selection, a failed download, offline startup and rollback. Choose the portable or installed default from measured startup and support results. Require a clean upgrade and no unresolved data-loss or permission-bypass defects before marking v1.0 stable.
+
+Code Mode work stays paused throughout this plan unless the owner explicitly reopens it. The assistant and Chat milestones can proceed independently.
+
 > Written for a coding agent (Qoder) and the project owner (Dương).
 > Some details below are **assumptions made without reading the full source** and are marked ⚠️ *verify*. Check them against the real code before acting.
 
@@ -211,3 +244,42 @@ Don't assume Tk is the cause. Likely contributors (⚠️ *verify with an actual
 2. Run a PyInstaller size analysis of the v0.4 build and summarize the biggest contributors.
 3. Implement the `keyring` migration for the API key (v0.4.x).
 4. Propose the `gd_core/` package structure and the core↔UI event interface (v0.5) **as a plan for review before moving files.**
+
+---
+
+## 9. Qt-branch transfer priorities (added 2026-12-13)
+
+Direction of travel for the `qt` branch after handover. **Document only — do not implement now.** Builds on §4–§5a; where an item already has a home above, it is noted rather than re-specced. Some of this is already partly in place — see `CODE_MODE.md` before building (Code Mode is already provider-neutral and already ships a basic Project Intelligence layer in `gd_core/project.py`).
+
+### Qt stabilization
+- Finish migration verification (remaining gaps listed in `KNOWN_ISSUES.md`: dead `ui_tk/code_gui.py` + its Tk UiTests, orphan `build_label`, stale `test_config_smoke.py`).
+- Test packaging: run the `v0.5.1.2-ALPHA` spec, launch the `.exe`, confirm the exclusions build cleanly.
+- Improve test coverage; add CI (per §4 v0.5 "Test suite runs in CI").
+
+### Code Mode intelligence (largely post-1.0 per §5a; extend existing seams, don't rebuild)
+- **Project Scanner** / **Project Intelligence Engine**: deepen `project.py` (`inspect_project`, `ProjectIndex`) — richer detection, better relevance ranking behind the stable API.
+- **Context Engine**: smarter assembly of project + skills + history into the agent instruction.
+- **Project Memory**: persistent per-project knowledge across sessions.
+- **Native Code Tools**: more capabilities as permission-gated `ToolSpec`s in `coding_tools`.
+- **Agentic Planning & Workflow**: build on existing `TaskPlan` / `create_plan` / `/plan` and checkpoints.
+- **Permission & Security Manager**: extend `ExecutionPolicy` + `ToolRegistry._authorize` (ties to §5a "Safety & trust").
+- **Optional MCP extensibility** (§5a item 5).
+
+### AI experience
+- Thinking-Effort controls for Chat and Code.
+- Brain Activity / AI observability panel (ties to §5a "Tools-activity log").
+- Voice improvements (§4 v0.9 / §5a).
+- Provider capability compatibility — requires decoupling Chat from Gemini first (Code Mode already decoupled).
+
+### Visual experience (orb / glass materials — see the `gd-assistant-qt-design` skill rules)
+- Prism Warp, Deep Dome, Clear Crystal, Frost Veil visual treatments.
+- Dynamic background adaptation.
+- Respect reduce-motion for all of these (now wired to the OS setting).
+
+### Release engineering
+- GitHub auto-updater (§4 v1.0 "Auto-update check").
+- Stable / Beta / Alpha release channels.
+- Private **Omega** channel.
+- Installation, update and rollback architecture (folder build + Inno Setup per §4 v1.0).
+
+**Sequencing rule (unchanged from §5a):** assistant-first features keep priority; alternate Code Mode work with overlay/wake-word/assistant work; never start a Code Mode feature that competes with an unshipped assistant feature.

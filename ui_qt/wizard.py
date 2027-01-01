@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui_qt.contrast import text_on
+
 from gd_core.translations import get_text
 from ui_qt.settings_window import ToggleSwitch
 
@@ -53,7 +55,7 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         border-radius: 8px;
         padding: 6px 8px;
         selection-background-color: {palette["accent"]};
-        selection-color: white;
+        selection-color: {text_on(palette["accent"])};
     }}
     QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {palette["accent"]}; }}
     QComboBox::drop-down {{ border: none; width: 22px; }}
@@ -62,7 +64,7 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         color: {palette["foreground"]};
         border: 1px solid {palette["border"]};
         selection-background-color: {palette["accent"]};
-        selection-color: white;
+        selection-color: {text_on(palette["accent"])};
         outline: none;
     }}
     QRadioButton {{ color: {palette["foreground"]}; spacing: 8px; }}
@@ -76,8 +78,8 @@ def build_stylesheet(palette: dict[str, str]) -> str:
         padding: 8px 18px;
     }}
     QPushButton:hover {{ background: {palette["button_active"]}; }}
-    QPushButton#accent {{ background: {palette["accent"]}; color: white; font-weight: 600; }}
-    QPushButton#accent:hover {{ background: {palette["accent_active"]}; }}
+    QPushButton#accent {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; font-weight: 600; }}
+    QPushButton#accent:hover {{ background: {palette["accent_active"]}; color: {text_on(palette["accent_active"])}; }}
     QPushButton#choice {{ padding: 10px 18px; }}
     """
 

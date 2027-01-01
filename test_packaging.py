@@ -24,4 +24,4 @@ def check(exe):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("dist/GD_Assistant-v0.6.1-ALPHA.exe"))
+    check(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("dist/GD_Assistant-v0.7-BETA.exe"))

@@ -208,8 +208,8 @@ def test_chat_home_and_model():
     assert window._home
     assert window._content_stack.currentWidget() is window.home_page
     assert window.composer.parent() is window.home_page
-    assert not window.skills_button.isVisible()
-    assert not window.send_button.isVisible()
+    assert window.skills_button.isVisible(), "Skills must be available before the first turn"
+    assert window.send_button.isVisible(), "Home needs a pointer-accessible Send action"
     assert window.model_combo.currentText() == "gemini-3.5-flash-lite"
     assert window.model_combo.count() == 2
     assert all(window.model_combo.itemData(i) for i in range(window.model_combo.count()))
@@ -911,28 +911,17 @@ def test_orb_motion():
 
 
 def test_menu_descriptors():
-    import tkinter as tk
-
-    root = tk.Tk()
-    root.withdraw()
-    menu = tk.Menu(root, tearoff=0)
-    menu.add_command(label="Settings", command=lambda: None)
-    menu.add_separator()
-    menu.add_command(label="Exit", command=lambda: None, state="disabled")
-    items = main.menu_descriptors(menu)
-    assert items == [
+    fired = []
+    menu = [("Settings", lambda: fired.append(True)), None, ("Exit", None)]
+    assert main.menu_descriptors(menu) == [
         {"label": "Settings", "enabled": True},
         {"separator": True},
         {"label": "Exit", "enabled": False},
-    ], items
-
-    assert main.menu_descriptors(tk.Menu(root, tearoff=0)) == []
-
-    fired: list[bool] = []
-    menu.entryconfigure(0, command=lambda: fired.append(True))
-    main.invoke_menu_item(menu, 0)
-    assert fired == [True], "invoke_menu_item must run the Tk command"
-    root.destroy()
+    ]
+    assert main.menu_descriptors([]) == []
+    for index in (-1, 0, 1, 2, 3):
+        main.invoke_menu_item(menu, index)
+    assert fired == [True], "only enabled menu commands can run"
     print("OK  menu descriptors + invoke")
 
 
@@ -1165,7 +1154,6 @@ def test_skills_window():
 
 
 def test_launch_chat_ui_smoke():
-    import tkinter as tk
     import main
     import gd_core.wakeword as wakeword
 
@@ -1201,7 +1189,7 @@ def test_launch_chat_ui_smoke():
     original_service = main.get_qt_service
     original_hotkey = main.register_hotkey
     original_thread = main.threading.Thread
-    original_mainloop = tk.Tk.mainloop
+    original_mainloop = main.ControllerLoop.mainloop
     original_config = main.load_app_config
     original_wake_listener = wakeword.WakeWordListener
     try:
@@ -1209,7 +1197,7 @@ def test_launch_chat_ui_smoke():
         main.get_qt_service = lambda: service
         main.register_hotkey = lambda *_args: True
         main.threading.Thread = DummyThread
-        tk.Tk.mainloop = lambda _self: None
+        main.ControllerLoop.mainloop = lambda _self: None
         wakeword.WakeWordListener = FakeWakeListener
         for bubble_enabled in (True, False):
             main.load_app_config = lambda enabled=bubble_enabled: dict(
@@ -1229,7 +1217,7 @@ def test_launch_chat_ui_smoke():
         main.get_qt_service = original_service
         main.register_hotkey = original_hotkey
         main.threading.Thread = original_thread
-        tk.Tk.mainloop = original_mainloop
+        main.ControllerLoop.mainloop = original_mainloop
         main.load_app_config = original_config
         wakeword.WakeWordListener = original_wake_listener
         if main._active_root is not None:
@@ -1239,8 +1227,8 @@ def test_launch_chat_ui_smoke():
 
 
 def test_lazy_new_chat():
-    import tkinter as tk
 
+    from unittest.mock import patch
     import main
     from gd_core.conversations import ConversationStore
 
@@ -1262,19 +1250,23 @@ def test_lazy_new_chat():
         def on_skills_changed(self, callback):
             self.skills_changed = callback
 
+    requests = []
+
     class DummyThread:
-        def __init__(self, *_args, **_kwargs):
-            pass
+        def __init__(self, *, target, args=(), **_kwargs):
+            self.target = target
+            self.args = args
 
         def start(self):
-            pass
+            if self.target.__name__ == "perform_text_request":
+                requests.append((self.target, self.args))
 
     service = FakeService()
     store = ConversationStore(Path(tempfile.mkdtemp(prefix="gd_lazy_chat_")))
     original_service = main.get_qt_service
     original_store = main.ConversationStore
     original_thread = main.threading.Thread
-    original_mainloop = tk.Tk.mainloop
+    original_mainloop = main.ControllerLoop.mainloop
     original_config = main.load_app_config
     original_hotkey = main.register_hotkey
     try:
@@ -1283,7 +1275,7 @@ def test_lazy_new_chat():
         main.threading.Thread = DummyThread
         main.register_hotkey = lambda *_args: True
         main.load_app_config = lambda: dict(original_config(), wake_word_enabled=False)
-        tk.Tk.mainloop = lambda _self: None
+        main.ControllerLoop.mainloop = lambda _self: None
         main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en")
 
         assert store.list_conversations("chat") == [], "startup must not save an empty conversation"
@@ -1317,6 +1309,14 @@ def test_lazy_new_chat():
         assert conversations[0]["skills"] == ["skill-1"]
         assert conversations[0]["messages"] == [{"role": "user", "content": "First prompt"}]
 
+        # Finish the mocked turn before submitting another message.
+        worker, args = requests.pop()
+        with patch.object(main.AssistantSession, "ask_stream", return_value="First answer"):
+            worker(*args)
+        run_pending()
+        assert store.list_conversations("chat")[0]["messages"][-1]["content"] == "First answer"
+        assert ("inputs", {"enabled": True}) in service.ops
+
         service.chat_event("sidebar_new", None)
         run_pending()
         assert len(store.list_conversations("chat")) == 1
@@ -1332,7 +1332,7 @@ def test_lazy_new_chat():
         main.threading.Thread = original_thread
         main.register_hotkey = original_hotkey
         main.load_app_config = original_config
-        tk.Tk.mainloop = original_mainloop
+        main.ControllerLoop.mainloop = original_mainloop
         if main._active_root is not None:
             main._active_root.destroy()
             main._active_root = None
@@ -1340,7 +1340,6 @@ def test_lazy_new_chat():
 
 
 def test_code_launch_wiring():
-    import tkinter as tk
 
     import gd_core.code_controller as controller_module
     import main
@@ -1389,7 +1388,7 @@ def test_code_launch_wiring():
     original_service = main.get_qt_service
     original_store = main.ConversationStore
     original_thread = main.threading.Thread
-    original_mainloop = tk.Tk.mainloop
+    original_mainloop = main.ControllerLoop.mainloop
     original_config = main.load_app_config
     original_hotkey = main.register_hotkey
     original_controller = controller_module.CodeModeController
@@ -1422,7 +1421,7 @@ def test_code_launch_wiring():
             main.threading.Thread = DummyThread
             main.register_hotkey = lambda *_args: True
             main.load_app_config = lambda: dict(config)
-            tk.Tk.mainloop = lambda _self: None
+            main.ControllerLoop.mainloop = lambda _self: None
             controller_module.CodeModeController = TrackingController
             main.launch_chat_ui(object(), model=main.DEFAULT_MODEL, lang="en", start_mode="code", start_dir=str(project))
 
@@ -1487,7 +1486,7 @@ def test_code_launch_wiring():
             main.threading.Thread = original_thread
             main.register_hotkey = original_hotkey
             main.load_app_config = original_config
-            tk.Tk.mainloop = original_mainloop
+            main.ControllerLoop.mainloop = original_mainloop
             controller_module.CodeModeController = original_controller
             main._ui_mode = original_mode
             if main._active_root is not None:
@@ -1569,7 +1568,7 @@ def run() -> None:
     test_file_approval()
     print("Qt widget and service checks passed")
     if "--qt-only" in sys.argv:
-        print("SKIP  4 Tk-dependent launch and menu checks (--qt-only)")
+        print("SKIP  4 controller integration checks (--qt-only)")
         return
     test_menu_descriptors()
     test_launch_chat_ui_smoke()

@@ -40,20 +40,20 @@ Requires a Gemini API key (env `GEMINI_API_KEY` or the wizard-written `api.json`
 
 ## 4. PyInstaller — active specification
 
-- **Active spec for the current version:** `GD_Assistant-v0.6.1-ALPHA.spec` (matches `APP_VERSION = "v0.6.1-ALPHA"` in `main.py:61`).
+- **Active spec for the current version:** `GD_Assistant-v0.7-BETA.spec` (matches `APP_VERSION = "v0.7-BETA"` in `main.py:61`).
 - Older specs remain in the repo for past releases: `GD_Assistant-v0.5-BETA.spec`, `-v0.5.1-BETA`, `-v0.5.2-BETA`, `-v0.5.3-BETA`.
 
 The active spec:
 - `collect_all` for `faster_whisper`, `sounddevice`, `edge_tts`, `ctranslate2`, `onnxruntime`.
 - `hiddenimports = ['pyttsx3.drivers', 'pyttsx3.drivers.sapi5']`.
 - `excludes = ['lxml', 'hf_xet', 'PIL._avif']` — recently restored from the legacy `main` branch after a repo-wide grep confirmed none are imported by production code.
-- One-file windowed build (`console=False`, `upx=True`), output `dist/GD_Assistant-v0.6.1-ALPHA.exe`.
+- One-file windowed build (`console=False`, `upx=True`), output `dist/GD_Assistant-v0.7-BETA.exe`.
 
 Build command (release flow):
 
 ```powershell
 $env:PYTHONIOENCODING = 'utf-8'
-python -B -m PyInstaller --clean --noconfirm GD_Assistant-v0.6.1-ALPHA.spec
+python -B -m PyInstaller --clean --noconfirm GD_Assistant-v0.7-BETA.spec
 python -B test_packaging.py
 ```
 
@@ -61,7 +61,7 @@ python -B test_packaging.py
 
 ## 5. Tcl/Tk discovery and validation
 
-The Qt launcher still uses a Tk root. On Windows Python with Tcl/Tk 9.0, the spec extracts the installed DLLs' embedded library ZIPs into PyInstaller's ignored work directory and sets process-local library paths before Analysis. The standard hook collects the scripts and sets paths inside the unpacked one-file application. No system environment changes are required. A missing tkinter module or native extension stops the build.
+Desktop Chat now runs without a Tk root. The packaging checks still require Tcl/Tk for the legacy CLI setup fallback and imported dependencies. Keep those checks until these paths have an independently tested replacement. On Windows Python with Tcl/Tk 9.0, the spec extracts the installed DLLs' embedded library ZIPs into PyInstaller's ignored work directory and sets process-local library paths before Analysis. The standard hook collects the scripts and sets paths inside the unpacked one-file application. No system environment changes are required. A missing tkinter module or native extension stops the build.
 
 Select this spec explicitly. The local build_exe.ps1 helper sorts version numbers across release channels and can select a different spec. See TESTING.md for the candidate build, archive checks and live results. The executable downloads Whisper weights on first use. Keep binaries, credentials and build resources outside Git.
 

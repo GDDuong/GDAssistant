@@ -6,6 +6,24 @@ All notable changes to GD Assistant are documented here.
 
 ---
 
+## v0.7-BETA
+
+### Highlights
+
+- **Qt desktop** — Chat, Settings, Skills, setup and the voice overlay now use Qt. Desktop Chat no longer needs a hidden Tk window.
+- **Conversations** — restore archived chats, open a selected conversation with Enter and switch between chats without mixing unsent drafts. Drafts last until the app exits.
+- **Composer** — Home shows Send and Skills. Multiline drafts grow as you type, and every attached file can be removed individually.
+- **Faster local answers** — ask “What time is it?” or “System stats” without waiting for Gemini. Prompts with attachments, a custom personality or active Skills still go to the model.
+- **Permissions and accessibility** — desktop approvals default to Block. Stop cancels a pending decision. Improved contrast, keyboard controls and Vietnamese layouts.
+
+### Code Mode (WIP)
+
+Development remains paused. Use a disposable project copy. The desktop and CLI warnings remain in place.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6.2-BETA...v0.7-BETA
+
+---
+
 ## v0.6.1-ALPHA
 
 ### Qt interface preview
@@ -64,6 +82,52 @@ Development is paused while we focus on Chat. The desktop app and Code CLI now w
 - In Chat, Stop can still allow a pending tool to run. Start a fresh chat after changing saved memory. An active conversation can keep sending a forgotten value to the model.
 
 **Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.5.1.2-ALPHA...v0.5.1.3-ALPHA
+
+---
+
+## v0.6.2-BETA
+
+### Highlights
+
+- **Attachments** — if a file becomes unreadable, Chat keeps your draft and tells you which file to check. PDFs are sent as documents, and Excel cells with mixed formatting keep their text in the right columns.
+- **Chat replies** — interrupted answers are marked as incomplete. If Chat switches to a fallback after using a tool, you still get the final answer. Gemini can match parallel tool results to the right calls.
+- **Voice** — Chat uses your saved microphone even after Whisper loads in the background. Microphone errors are visible, speech falls back to Windows playback when needed, and short wake words no longer trigger inside longer words.
+- **Shortcuts and timers** — a failed shortcut change keeps your working shortcut. Reusing a timer name replaces the earlier alarm, and the reminder still appears if the beep fails.
+- **Desktop actions** — Chat recognizes more app names, reports when it can’t focus a window, and keeps clicks at the screen edge inside the display. Blank memory entries are rejected.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI warn you when you enter Code Mode. Only use a disposable copy of your project.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6.1-BETA...v0.6.2-BETA
+
+---
+
+## v0.6.1-BETA
+
+### Highlights
+
+- **Chat history** — change Skills without losing messages or a renamed chat. Switching models in Settings keeps the current conversation.
+- **Stop** — stop a Chat reply before a pending tool runs, even if its confirmation dialog is open. Stop also cancels the next tool or fallback request. It can’t undo actions that already ran.
+- **Memory** — Chat picks up saved and forgotten details on the next request, including follow-ups in the same turn. Forgetting a detail leaves your previous messages intact.
+- **Separate conversations** — switch chats while a reply streams and it stays with the original conversation. Starting or opening a different chat clears queued attachments.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI now warn you when you enter Code Mode. Only use a disposable copy of your project.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6-BETA...v0.6.1-BETA
+
+---
+
+## v0.6-BETA
+
+### Highlights
+
+- **Code Mode 2.0** — pick a project folder and the assistant works inside it: reads your code, runs terminal commands you can watch and collapse, proposes edits you accept or reject one by one, keeps a visible plan, and takes checkpoints so changes can be undone. Each project gets its own permission mode, chats are grouped under the project, and Minecraft mod projects have their own commands.
+- **Skills** — reusable instruction packs you write once and call by name. Manage them in the Skills window, type `@` in Chat or Code to pick one from a popup, and the assistant follows it for that message only. Mentioned skills are highlighted in the conversation.
+- **Accent color** — swap the default blue for a preset, a color from the picker, or your own hex value; it applies across Chat and Code.
+- **Installers** — every release now comes as a portable one-file exe, a full offline installer, and a small web installer.
 
 ---
 

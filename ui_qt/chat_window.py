@@ -1,9 +1,8 @@
 """Qt glass chat window — phase 1 of the main-UI Tk → Qt migration.
 
-The window is a dumb projector, deliberately: the Tk side keeps every piece
-of logic (sessions, ConversationStore, streaming, voice, hotkeys) and drives
+The controller owns application logic (sessions, ConversationStore, streaming, voice, hotkeys) and drives
 this widget through ``apply_op(op, payload)``. User gestures travel back as
-``event`` emissions; the Tk side decides what they mean. No store or session
+``event`` emissions; the controller decides what they mean. No store or session
 object ever crosses this boundary — rows, paths, and palettes arrive as plain
 data.
 
@@ -72,6 +71,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizeGrip,
     QSizePolicy,
     QStackedWidget,
@@ -79,6 +79,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from ui_qt.contrast import text_on
 
 from gd_core.translations import get_text
 from ui_qt.menu import PopupMenu, paint_glass_panel
@@ -104,7 +106,6 @@ MIN_SIZE = (660, 480)
 SIDEBAR_W = 216
 RAIL_W = 24
 CHIP_MAX_CHARS = 26
-MAX_VISIBLE_CHIPS = 5
 MENTION_RE = re.compile(r"(?<!\w)@[A-Za-z0-9][A-Za-z0-9_.-]*")
 SKILL_TOKEN_RE = re.compile(r"(?<!\S)@([A-Za-z0-9_.-]*)$")
 
@@ -175,14 +176,14 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     QPushButton#railToggle:hover {{ background: {palette["button_active"]}; }}
     QPushButton#newChatButton {{
         background: {palette["accent"]};
-        color: white;
+        color: {text_on(palette["accent"])};
         border: none;
         border-radius: 8px;
         padding: 6px;
         font-size: 9pt;
         font-weight: 600;
     }}
-    QPushButton#newChatButton:hover {{ background: {palette["accent_active"]}; }}
+    QPushButton#newChatButton:hover {{ background: {palette["accent_active"]}; color: {text_on(palette["accent_active"])}; }}
     QLabel#sectionLabel {{ color: {palette["muted"]}; font-size: 8pt; font-weight: 600; }}
     QListWidget#chatList {{ background: transparent; border: none; outline: none; font-size: 9pt; }}
     QListWidget#chatList::item {{ color: {palette["foreground"]}; padding: 7px 10px; border-radius: 8px; }}
@@ -190,7 +191,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     QListWidget#chatList::item:selected {{
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
             stop:0 {accent.lighter(112).name()}, stop:1 {accent.darker(106).name()});
-        color: white;
+        color: {text_on(palette["accent"])};
     }}
     QCheckBox#archivedCheck {{ color: {palette["muted"]}; font-size: 8pt; spacing: 6px; }}
     QCheckBox#archivedCheck::indicator {{
@@ -232,7 +233,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         border: none;
         border-radius: 8px;
         padding: 5px 22px 5px 6px;
-        min-width: 80px;
+        min-width: 40px;
         font-size: 9pt;
     }}
     QComboBox#modelCombo:hover {{ background: {_rgba(foreground, 18)}; }}
@@ -242,7 +243,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         color: {palette["foreground"]};
         border: 1px solid {palette["border"]};
         selection-background-color: {palette["accent"]};
-        selection-color: white;
+        selection-color: {text_on(palette["accent"])};
         padding: 4px;
         outline: none;
     }}
@@ -278,7 +279,13 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         padding: 0px 2px;
     }}
     QPushButton#chipClose:hover {{ color: {palette["error"]}; }}
-    QLabel#chipMore {{ color: {palette["muted"]}; font-size: 8pt; }}
+    QScrollArea#chipScroll, QScrollArea#chipScroll > QWidget > QWidget {{
+        background: transparent; border: none;
+    }}
+    QScrollBar:horizontal {{ height: 9px; background: transparent; }}
+    QScrollBar::handle:horizontal {{ background: {_rgba(foreground, 85)}; border-radius: 4px; min-width: 28px; }}
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
     QPushButton#clearChips {{
         background: transparent;
         border: none;
@@ -294,7 +301,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         border-radius: 10px;
         padding: 7px 12px;
         selection-background-color: {palette["accent"]};
-        selection-color: white;
+        selection-color: {text_on(palette["accent"])};
     }}
     QPlainTextEdit#chatInput:focus {{ border: 1px solid {palette["accent"]}; }}
     QPlainTextEdit#chatInput:disabled {{ color: {palette["muted"]}; }}
@@ -311,9 +318,9 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     QPushButton#skillsButton[active="true"] {{
         background: {_rgba(accent, 210)};
         border-color: {palette["accent"]};
-        color: white;
+        color: {text_on(palette["accent"])};
     }}
-    QPushButton#skillsButton[active="true"]:hover {{ background: {palette["accent_active"]}; }}
+    QPushButton#skillsButton[active="true"]:hover {{ background: {palette["accent_active"]}; color: {text_on(palette["accent_active"])}; }}
     QPushButton#attachButton {{
         background: {_rgba(QColor(palette["button"]), 205)};
         color: {palette["foreground"]};
@@ -329,15 +336,15 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     QPushButton#attachButton:disabled {{ color: {palette["muted"]}; }}
     QPushButton#sendButton {{
         background: {palette["accent"]};
-        color: white;
+        color: {text_on(palette["accent"])};
         border: none;
         border-radius: 10px;
         padding: 7px 18px;
         font-weight: 600;
     }}
-    QPushButton#sendButton:hover {{ background: {accent.lighter(112).name()}; }}
-    QPushButton#sendButton[stop="true"] {{ background: {palette["error"]}; }}
-    QPushButton#sendButton[stop="true"]:hover {{ background: {error.lighter(110).name()}; }}
+    QPushButton#sendButton:hover {{ background: {accent.lighter(112).name()}; color: {text_on(accent.lighter(112))}; }}
+    QPushButton#sendButton[stop="true"] {{ background: {palette["error"]}; color: {text_on(error)}; }}
+    QPushButton#sendButton[stop="true"]:hover {{ background: {error.lighter(110).name()}; color: {text_on(error.lighter(110))}; }}
     QPushButton#micButton {{
         background: {_rgba(QColor(palette["button"]), 205)};
         color: {palette["foreground"]};
@@ -362,7 +369,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     }}
     QListView#skillPopup::item {{ padding: 6px 9px; border-radius: 6px; }}
     QListView#skillPopup::item:hover {{ background: {_rgba(foreground, 22)}; }}
-    QListView#skillPopup::item:selected {{ background: {palette["accent"]}; color: white; }}
+    QListView#skillPopup::item:selected {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; }}
     QLabel#statusLabel {{ color: {palette["muted"]}; font-size: 9pt; }}
     """
 
@@ -373,7 +380,7 @@ class HeaderBar(QWidget):
     Presses on the strip itself (or its QLabel, which ignores mouse events)
     drag the frameless window; the buttons consume their own clicks. The
     File/Mode buttons report their global rects along with each request so
-    the Tk side can replay menu-dismiss clicks that the popup's mouse grab
+    the controller can replay menu-dismiss clicks that the popup's mouse grab
     swallows (one-click menu switching).
     """
 
@@ -405,7 +412,6 @@ class HeaderBar(QWidget):
         self.minimize_button.clicked.connect(lambda _checked=False: self.window().showMinimized())
         self.maximize_button = QPushButton("\u25A1")
         self.maximize_button.setObjectName("windowButton")
-        self.maximize_button.setToolTip(get_text("tip_maximize", lang))
         self.maximize_button.clicked.connect(
             lambda _checked=False: self.window().toggle_maximize()
         )
@@ -413,6 +419,10 @@ class HeaderBar(QWidget):
         self.close_button.setObjectName("closeButton")
         self.close_button.clicked.connect(lambda _checked=False: self.window().close())
 
+        for button, key in ((self.minimize_button, "tip_minimize"),
+                            (self.maximize_button, "tip_maximize"), (self.close_button, "tip_tray")):
+            button.setAccessibleName(get_text(key, lang))
+            button.setToolTip(button.accessibleName())
         layout.addWidget(self.file_button)
         layout.addWidget(self.mode_button)
         layout.addStretch(1)
@@ -430,6 +440,8 @@ class HeaderBar(QWidget):
         self.maximize_button.setToolTip(
             get_text("tip_restore" if maximized else "tip_maximize", self._lang)
         )
+
+        self.maximize_button.setAccessibleName(self.maximize_button.toolTip())
 
     def _request_menu(self, kind: str) -> None:
         self.menuRequested.emit(kind, {
@@ -471,9 +483,8 @@ class ChatSidebar(QWidget):
     """Saved-chat rail: list, New button, archived toggle, context menu.
 
     Projection only — rows arrive as plain data via ``set_rows``; every store
-    mutation is reported to the Tk side, which owns ConversationStore. The
-    dialogs (rename input, delete/convert confirms, folder pick) run here so
-    nothing has to parent to the hidden Tk root.
+    mutation is reported to the controller, which owns ConversationStore. The
+    dialogs run on the Qt thread and belong to the visible sidebar.
     """
 
     openRequested = Signal(object)
@@ -520,6 +531,8 @@ class ChatSidebar(QWidget):
         # whenever the column hid (a lone layout item absorbs free space).
         self._toggle_button = QPushButton("\u00ab")
         self._toggle_button.setObjectName("railToggle")
+        self._toggle_button.setToolTip(get_text("sidebar_collapse", self._lang))
+        self._toggle_button.setAccessibleName(self._toggle_button.toolTip())
         self._toggle_button.setFixedWidth(RAIL_W - 8)
         self._toggle_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self._toggle_button.clicked.connect(lambda _checked=False: self.toggle())
@@ -550,6 +563,7 @@ class ChatSidebar(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setTextElideMode(Qt.ElideRight)
         self.list.itemClicked.connect(self._row_clicked)
+        self.list.itemActivated.connect(self._row_clicked)
         self.list.customContextMenuRequested.connect(self._show_context_menu)
         layout.addWidget(self.list, 1)
 
@@ -588,6 +602,9 @@ class ChatSidebar(QWidget):
         self._expanded = not self._expanded
         self._content.setVisible(self._expanded)
         self._toggle_button.setText("\u00ab" if self._expanded else "\u00bb")
+        key = "sidebar_collapse" if self._expanded else "sidebar_expand"
+        self._toggle_button.setToolTip(get_text(key, self._lang))
+        self._toggle_button.setAccessibleName(self._toggle_button.toolTip())
         target = SIDEBAR_W if self._expanded else RAIL_W
         self._collapse.stop()
         if self._reduced_motion:
@@ -668,13 +685,14 @@ class ChatSidebar(QWidget):
             self, get_text("rename_chat_title", self._lang),
             get_text("rename_chat_title", self._lang), text=current,
         )
-        if accepted:
+        if accepted and title.strip():
             self.renameRequested.emit(conv_id, title.strip())
 
     def _delete(self, conv_id: str) -> None:
         confirmed = QMessageBox.question(
             self, get_text("ctx_delete", self._lang),
             get_text("delete_chat_confirm", self._lang),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if confirmed == QMessageBox.Yes:
             self.deleteRequested.emit(conv_id)
@@ -750,6 +768,7 @@ class ChatWindow(QWidget):
         self._stop_mode = False
         self._glass: QPixmap | None = None
         self._glass_key: tuple | None = None
+        self._drafts: dict[str | None, str] = {}
         self._chip_widgets: list[QWidget] = []
         self._skills: list[dict[str, str]] = []
         self._active_skill_ids: set[str] = set()
@@ -834,11 +853,12 @@ class ChatWindow(QWidget):
         self.home_page = QWidget()
         self.home_page.setObjectName("homePage")
         home_layout = QVBoxLayout(self.home_page)
-        home_layout.setContentsMargins(28, 18, 28, 18)
+        home_layout.setContentsMargins(0, 6, 0, 6)
         home_layout.setSpacing(0)
         home_layout.addStretch(1)
         self.home_heading = QLabel(get_text("home_heading", self._lang))
         self.home_heading.setObjectName("homeHeading")
+        self.home_heading.setWordWrap(True)
         self.home_heading.setAlignment(Qt.AlignCenter)
         home_layout.addWidget(self.home_heading)
         home_layout.addSpacing(26)
@@ -846,9 +866,9 @@ class ChatWindow(QWidget):
         self.home_layout = home_layout
         self.home_composer_layout = QHBoxLayout()
         self.home_composer_layout.setContentsMargins(0, 0, 0, 0)
-        self.home_composer_layout.addStretch(1)
+        self.home_composer_layout.addStretch(0)
         self.home_composer_layout.addWidget(self.composer, 1)
-        self.home_composer_layout.addStretch(1)
+        self.home_composer_layout.addStretch(0)
         home_layout.addLayout(self.home_composer_layout)
         home_layout.addStretch(1)
 
@@ -911,7 +931,22 @@ class ChatWindow(QWidget):
 
         self._chips_row = QWidget()
         self._chips_row.setObjectName("chipsRow")
-        self._chips_layout = QHBoxLayout(self._chips_row)
+        row = QHBoxLayout(self._chips_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        self._chip_scroll = QScrollArea()
+        self._chip_scroll.setObjectName("chipScroll")
+        self._chip_scroll.setWidgetResizable(True)
+        self._chip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._chip_scroll.setFixedHeight(44)
+        strip = QWidget()
+        self._chip_scroll.setWidget(strip)
+        row.addWidget(self._chip_scroll, 1)
+        clear = QPushButton(get_text("attach_clear", self._lang))
+        clear.setObjectName("clearChips")
+        clear.clicked.connect(lambda: self.event.emit("clear_attachments", None))
+        row.addWidget(clear)
+        self._chips_layout = QHBoxLayout(strip)
+        self._chips_layout.setSizeConstraint(QHBoxLayout.SetMinimumSize)
         self._chips_layout.setContentsMargins(2, 0, 2, 0)
         self._chips_layout.setSpacing(6)
         self._chips_row.hide()
@@ -938,7 +973,10 @@ class ChatWindow(QWidget):
         controls.setSpacing(6)
         self.model_combo = QComboBox()
         self.model_combo.setObjectName("modelCombo")
-        self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.model_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.model_combo.setAccessibleName(get_text("chat_model_label", self._lang))
+        self.model_combo.currentTextChanged.connect(self.model_combo.setToolTip)
         self.model_combo.setToolTip(get_text("chat_model_label", self._lang))
         self.model_combo.currentIndexChanged.connect(self._model_selected)
         self.skills_button = QPushButton(get_text("skills_title", self._lang))
@@ -954,6 +992,9 @@ class ChatWindow(QWidget):
         self.mic_button.setFont(QFont("Segoe MDL2 Assets"))
         self.mic_button.setToolTip(get_text("btn_voice", self._lang))
         self.mic_button.clicked.connect(lambda _checked=False: self.event.emit("mic", None))
+        self.attach_button.setAccessibleName(self.attach_button.toolTip())
+        self.input_box.setAccessibleName(self.input_box.placeholderText())
+        self.mic_button.setAccessibleName(self.mic_button.toolTip())
         controls.addWidget(self.attach_button)
         controls.addWidget(self.model_combo, 1)
         controls.addWidget(self.skills_button)
@@ -963,8 +1004,10 @@ class ChatWindow(QWidget):
         return composer
 
     def _resize_input(self, *_args) -> None:
-        height = self.input_box.document().documentLayout().documentSize().height()
-        self.input_box.setFixedHeight(max(36, min(140, int(math.ceil(height)) + 12)))
+        # QPlainTextDocumentLayout reports visual lines, not pixels.
+        lines = self.input_box.document().documentLayout().documentSize().height()
+        height = math.ceil(lines * self.input_box.fontMetrics().lineSpacing()) + 18
+        self.input_box.setFixedHeight(max(36, min(140, height)))
 
     def eventFilter(self, watched, event) -> bool:
         if (hasattr(self, "transcript") and watched is self.transcript.viewport()
@@ -1043,9 +1086,6 @@ class ChatWindow(QWidget):
                 self.home_composer_layout.insertWidget(1, self.composer, 1)
             self._content_stack.setCurrentWidget(self.home_page)
             self.composer.setMaximumWidth(720)
-            self.skills_button.hide()
-            self.send_button.hide()
-            self._status_label.hide()
         else:
             self._home = False
             if self.composer.parent() is not self.chat_composer_slot:
@@ -1053,9 +1093,7 @@ class ChatWindow(QWidget):
                 self.chat_composer_layout.addWidget(self.composer)
             self._content_stack.setCurrentWidget(self.chat_page)
             self.composer.setMaximumWidth(960)
-            self.skills_button.show()
-            self.send_button.show()
-            self._status_label.show()
+        self.composer.show()
         self.update()
 
     def _update_page_transition(self, value: float) -> None:
@@ -1424,7 +1462,7 @@ class ChatWindow(QWidget):
 
     def closeEvent(self, event) -> None:
         # Hide, don't die: the window is persistent and the tray/hotkeys
-        # bring it back. Tk side is told so its state stays in sync.
+        # bring it back. The controller is notified so its state stays in sync.
         self.hide()
         self.event.emit("close", None)
 
@@ -1492,9 +1530,17 @@ class ChatWindow(QWidget):
         elif op == "clear_input":
             self.input_box.clear()
         elif op == "rows":
-            self.sidebar.set_rows(
-                list(data.get("rows") or []), data.get("current")
-            )
+            current = data.get("current")
+            previous = self.sidebar._current
+            if current != previous:
+                draft = self.input_box.toPlainText()
+                if draft:
+                    self._drafts[previous] = draft
+                self.input_box.setPlainText(self._drafts.pop(current, ""))
+                self.input_box.moveCursor(QTextCursor.End)
+            self.sidebar.set_rows(list(data.get("rows") or []), current)
+        elif op == "forget_draft":
+            self._drafts.pop(data["id"], None)
         elif op == "skills":
             self._set_skills(data)
         elif op == "attachments":
@@ -1815,11 +1861,14 @@ class ChatWindow(QWidget):
         self.model_combo.setEnabled(enabled)
         self.skills_button.setEnabled(enabled)
         self.mic_button.setEnabled(enabled)
+        self._chips_row.setEnabled(enabled)
+        self.send_button.setEnabled(enabled or self._stop_mode)
         if not enabled:
             self._hide_skill_completer()
 
     def _set_send_mode(self, stop: bool) -> None:
         self._stop_mode = stop
+        self.send_button.setEnabled(stop or self.input_box.isEnabled())
         self.send_button.setText(get_text("btn_stop" if stop else "btn_send", self._lang))
         self.send_button.setProperty("stop", "true" if stop else "false")
         self.send_button.style().unpolish(self.send_button)
@@ -1845,18 +1894,8 @@ class ChatWindow(QWidget):
             if widget is not None:
                 widget.deleteLater()
         self._chip_widgets = []
-        for index, path in enumerate(paths[:MAX_VISIBLE_CHIPS]):
+        for index, path in enumerate(paths):
             self._chip_widgets.append(self._make_chip(index, path))
-        hidden = len(paths) - MAX_VISIBLE_CHIPS
-        if hidden > 0:
-            more = QLabel(f"+{hidden}")
-            more.setObjectName("chipMore")
-            self._chips_layout.addWidget(more)
-        if paths:
-            clear = QPushButton(get_text("attach_clear", self._lang))
-            clear.setObjectName("clearChips")
-            clear.clicked.connect(lambda _checked=False: self.event.emit("clear_attachments", None))
-            self._chips_layout.addWidget(clear)
         self._chips_layout.addStretch(1)
         self._chips_row.setVisible(bool(paths))
 
@@ -1870,10 +1909,13 @@ class ChatWindow(QWidget):
         layout.setContentsMargins(8, 2, 4, 2)
         layout.setSpacing(4)
         label = QLabel(_shorten(name))
+        label.setTextFormat(Qt.PlainText)
         label.setObjectName("chipName")
         close = QPushButton("\u2715")
         close.setObjectName("chipClose")
-        close.setFixedSize(14, 14)
+        close.setFixedSize(24, 24)
+        close.setAccessibleName(get_text("attachment_remove", self._lang).format(name=name))
+        close.setToolTip(close.accessibleName())
         close.clicked.connect(
             lambda _checked=False, i=index: self.event.emit("remove_attachment", i)
         )

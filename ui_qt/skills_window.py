@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui_qt.contrast import text_on
+
 from gd_core.skills import Skill, SkillManager
 from gd_core.translations import get_text
 
@@ -41,7 +43,7 @@ def build_stylesheet(colors: dict[str, str]) -> str:
         border-radius: 8px;
         padding: 6px 8px;
         selection-background-color: {colors["accent"]};
-        selection-color: white;
+        selection-color: {text_on(colors["accent"])};
     }}
     QLineEdit:focus, QPlainTextEdit:focus {{ border: 1px solid {colors["accent"]}; }}
     QPushButton {{
@@ -52,8 +54,8 @@ def build_stylesheet(colors: dict[str, str]) -> str:
         padding: 8px 18px;
     }}
     QPushButton:hover {{ background: {colors["button_active"]}; }}
-    QPushButton#accent {{ background: {colors["accent"]}; color: white; font-weight: 600; }}
-    QPushButton#accent:hover {{ background: {colors["accent_active"]}; }}
+    QPushButton#accent {{ background: {colors["accent"]}; color: {text_on(colors["accent"])}; font-weight: 600; }}
+    QPushButton#accent:hover {{ background: {colors["accent_active"]}; color: {text_on(colors["accent_active"])}; }}
     """
 
 

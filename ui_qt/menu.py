@@ -21,6 +21,8 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QCursor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QMenu
 
+from ui_qt.contrast import text_on
+
 from ui_qt.motion import RiseEntrance
 
 # Entrance motion: MOTION_FAST with OutCubic (Qt design skill defaults).
@@ -106,7 +108,7 @@ def menu_stylesheet(palette: dict[str, str]) -> str:
     QMenu::item:selected {{
         background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
             stop:0 {accent.lighter(112).name()}, stop:1 {accent.darker(106).name()});
-        color: white;
+        color: {text_on(palette["accent"])};
     }}
     QMenu::item:disabled {{
         color: {disabled};

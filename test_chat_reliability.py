@@ -2,7 +2,6 @@
 import os
 import tempfile
 import threading
-import tkinter as tk
 import unittest
 import zipfile
 from pathlib import Path
@@ -31,6 +30,23 @@ class ToolTests(unittest.TestCase):
         self.models = self.client.models
         self.stop = threading.Event()
         self.session = main.AssistantSession(self.client)
+
+    def test_simple_read_only_questions_skip_network(self):
+        client = MagicMock()
+        session = main.AssistantSession(client)
+        chunks = []
+        answer = session.ask_stream("[TEXT] What time is it?", chunks.append)
+        self.assertEqual(chunks, [answer])
+        self.assertEqual(session.history[-1].parts[0].text, answer)
+        self.assertIn("CPU", session.ask("[VOICE] System stats"))
+        client.models.generate_content_stream.assert_not_called()
+        client.models.generate_content.assert_not_called()
+        with patch.object(main, "send_message_with_tools", return_value="model") as send:
+            self.assertEqual(session.ask("What time is it in Tokyo?"), "model")
+            session.ask_stream("Current time", None, extra_parts=[types.Part(text="file")])
+            session.set_skills(["example"])
+            session.ask("Current time")
+            self.assertEqual(send.call_count, 3)
 
     def test_fallback_after_tool_preamble_keeps_final_text_and_ids(self):
         calls = [types.Part(function_call=types.FunctionCall(name="get_current_time", id=ident),
@@ -179,13 +195,12 @@ class ChatWindowTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.store = ConversationStore(self.folder / "history")
         self.client = MagicMock()
-        self.root = tk.Tk()
-        self.root.withdraw()
+        self.root = main.ControllerLoop()
         self.addCleanup(self.root.destroy)
         self.enterContext(patch.object(main, "_active_root", None))
         self.enterContext(patch.object(main, "ConversationStore", return_value=self.store))
         self.enterContext(patch.object(main, "register_hotkey"))
-        self.enterContext(patch.object(tk, "Tk", return_value=self.root))
+        self.enterContext(patch.object(main, "ControllerLoop", return_value=self.root))
         self.enterContext(patch.object(self.root, "mainloop"))
         self.thread = self.enterContext(patch.object(main.threading, "Thread"))
         self.stream = self.client.models.generate_content_stream
@@ -229,11 +244,10 @@ class ChatWindowTests(unittest.TestCase):
     def test_missing_attachment_keeps_draft_and_does_not_send(self):
         path = self.folder / "missing.pdf"
         self.queue(path)
-        with patch("tkinter.messagebox.showerror") as error:
-            self.window.input_box.setPlainText("draft")
-            self.window.send_button.click()
-            self.assertEqual(self.window.input_box.toPlainText(), "draft")
-            self.assertIn(path.name, str(self.ui.notice.call_args))
+        self.window.input_box.setPlainText("draft")
+        self.window.send_button.click()
+        self.assertEqual(self.window.input_box.toPlainText(), "draft")
+        self.assertIn(path.name, str(self.ui.notice.call_args))
         self.stream.assert_not_called()
         self.assertFalse(any(c["messages"] for c in self.store.list_conversations("chat")))
 
@@ -305,6 +319,38 @@ class ChatWindowTests(unittest.TestCase):
         self.assertEqual(request["model"], main.COMMON_GEMINI_MODELS[1])
         self.assertEqual([m.parts[0].text for m in request["contents"][:3]],
                          ["[TEXT] hello", "first answer", "[TEXT] next"])
+
+    def test_archived_row_offers_working_restore(self):
+        from ui_qt.menu import PopupMenu
+        self.submit("Archive this")
+        conv, = self.store.list_conversations("chat")
+        self.event("sidebar_status", (conv["id"], "archived"))
+        self.assertFalse(self.store.list_conversations("chat"))
+        self.event("sidebar_archived", True)
+        sidebar = self.window.sidebar
+        item = sidebar.list.item(0)
+        with patch.object(PopupMenu, "popup_at_cursor"):
+            sidebar._show_context_menu(sidebar.list.visualItemRect(item).center())
+        actions = {a.text(): a for a in sidebar._ctx_menu.actions()}
+        restore = main.get_text("ctx_unarchive", "en")
+        self.assertIn(restore, actions)
+        self.assertNotIn(main.get_text("ctx_to_code", "en"), actions)
+        actions[restore].trigger()
+        self.assertEqual(self.store.list_conversations("chat")[0]["id"], conv["id"])
+
+    def test_deleting_chat_removes_private_draft(self):
+        self.submit("Example")
+        conv, = self.store.list_conversations("chat")
+        self.window.input_box.setPlainText("private draft")
+        self.event("sidebar_delete", conv["id"])
+        self.assertEqual(self.window.input_box.toPlainText(), "")
+        self.assertNotIn(conv["id"], self.window._drafts)
+
+    def test_duplicate_send_before_ui_update_is_ignored(self):
+        self.event("send", "first")
+        self.event("send", "second")
+        conv, = self.store.list_conversations("chat")
+        self.assertEqual([m["content"] for m in conv["messages"]], ["first"])
 
     def test_new_chat_drops_queued_file(self):
         path = self.folder / "sample.txt"

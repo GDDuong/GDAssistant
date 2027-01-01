@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import ctypes
 import json
 import os
@@ -59,9 +60,8 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.6.1-ALPHA"
+APP_VERSION = "v0.7-BETA"
 _active_root = None
-_active_hwnd = None
 _ui_mode = "chat"
 _mutex_handle = None
 
@@ -383,7 +383,13 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
 
 def _confirm_chat_action(prompt: str, stop_event: threading.Event | None) -> bool:
     # The user can press Stop while the confirmation dialog is open.
-    return confirm_action(prompt) and not (stop_event and stop_event.is_set())
+    if stop_event and stop_event.is_set():
+        return False
+    if _active_root is not None:
+        allowed = _qt_service is not None and _qt_service.request_chat_permission(prompt, stop_event)
+    else:
+        allowed = confirm_action(prompt)
+    return allowed and not (stop_event and stop_event.is_set())
 
 
 def _press_chat_key(args: dict[str, Any], stop_event: threading.Event | None = None) -> dict[str, str]:
@@ -540,29 +546,49 @@ def wire_orb_expand(orb) -> None:
         pass
 
 
-def menu_descriptors(menu: Any) -> list[dict[str, Any]]:
-    """Describe a tk.Menu as plain data for the Qt popup renderer. Indices
-    stay aligned with the menu entries so Qt can invoke the Tk command."""
-    items: list[dict[str, Any]] = []
-    last = menu.index("end")
-    if last is None:
-        return items
-    for index in range(last + 1):
-        if menu.type(index) == "separator":
-            items.append({"separator": True})
-            continue
-        items.append({
-            "label": menu.entrycget(index, "label"),
-            "enabled": str(menu.entrycget(index, "state")) != "disabled",
-        })
-    return items
+class ControllerLoop:
+    """Serialize controller callbacks on the launcher thread, separate from Qt.
+
+    Worker threads post immediately. Only the controller schedules delayed
+    stream renders. No hidden window or second GUI toolkit is needed.
+    """
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+
+    def after(self, delay_ms, callback):
+        if delay_ms:
+            return self.loop.call_later(delay_ms / 1000, callback)
+        return self.loop.call_soon_threadsafe(callback)
+
+    def mainloop(self):
+        try:
+            self.loop.run_forever()
+        finally:
+            self.loop.close()
+
+    def destroy(self):
+        if self.loop.is_running():
+            self.loop.call_soon_threadsafe(self.loop.stop)
+        else:
+            self.loop.close()
 
 
-def invoke_menu_item(menu: Any, index: int) -> None:
-    try:
-        menu.invoke(index)
-    except Exception as error:
-        log_debug(f"[QT] menu entry {index} failed: {error}")
+MenuItems = list[tuple[str, Callable | None] | None]
+
+
+def menu_descriptors(menu: MenuItems) -> list[dict[str, Any]]:
+    """Only plain display data crosses to the Qt popup."""
+    return [
+        {"separator": True} if item is None else {"label": item[0], "enabled": item[1] is not None}
+        for item in menu
+    ]
+
+
+def invoke_menu_item(menu: MenuItems, index: int) -> None:
+    if 0 <= index < len(menu):
+        item = menu[index]
+        if item is not None and item[1] is not None:
+            item[1]()
 
 
 def _system_reduced_motion() -> bool:
@@ -590,9 +616,7 @@ def _system_reduced_motion() -> bool:
 
 
 def get_qt_service(debug_flag: bool = False):
-    """Lazily start the shared Qt UI service (menu popups, settings window,
-    voice orb). Returns None if Qt is unavailable — the Tk app must never
-    break because of the Qt layer (incremental-migration rule)."""
+    """Start the shared desktop service on demand."""
     global _qt_service
     with _qt_lock:
         if _qt_service is None:
@@ -1054,7 +1078,9 @@ def send_message_with_tools(
 
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
         log_debug(f"[GEMINI API] Sending prompt turn to model ({model}) [Round {round_num}]...")
+        started = time.perf_counter()
         parts, interrupted = stream_round()
+        log_debug(f"[TIMING] Model round {round_num}: {time.perf_counter() - started:.3f}s")
         function_calls = [
             part.function_call for part in parts if getattr(part, "function_call", None) is not None
         ]
@@ -1090,7 +1116,9 @@ def send_message_with_tools(
             if stopped():
                 return "".join(streamed_pieces)
             arguments = dict(tool_call.args or {})
+            started = time.perf_counter()
             result = execute_tool_call(tool_call.name, arguments, stop_event)
+            log_debug(f"[TIMING] Tool {tool_call.name}: {time.perf_counter() - started:.3f}s")
             if stopped():
                 return "".join(streamed_pieces)
             result_parts.append(
@@ -1158,7 +1186,7 @@ class AssistantSession:
 
     def _mention_block(self, message: str) -> str:
         mentioned = [skill_id for skill_id in self.skill_manager.mentions(message) if skill_id not in self.skills]
-        return self.skill_manager.render_active(mentioned)
+        return self.skill_manager.render_active(mentioned) if mentioned else ""
 
     def ask(self, message: str) -> str:
         return self.ask_stream(message, None)
@@ -1172,6 +1200,24 @@ class AssistantSession:
     ) -> str:
         parts = [self.types.Part(text=message), *(extra_parts or [])]
         self.history.append(self.types.Content(role="user", parts=parts))
+        # Only exact, read-only requests can skip both network trips.
+        query = message.removeprefix("[TEXT] ").removeprefix("[VOICE] ").strip().casefold().rstrip("?.!")
+        quick = {
+            "what time is it": "get_current_time", "current time": "get_current_time",
+            "what's the time": "get_current_time", "what is the current time": "get_current_time",
+            "system stats": "get_system_stats", "show system stats": "get_system_stats",
+        }.get(query)
+        if quick and not extra_parts and not self.skills and self.base_system_instruction == get_system_instruction(""):
+            if stop_event and stop_event.is_set():
+                return ""
+            result = execute_tool_call(quick, {}, stop_event)
+            if stop_event and stop_event.is_set():
+                return ""
+            answer = result["message"]
+            self.history.append(self.types.Content(role="model", parts=[self.types.Part(text=answer)]))
+            if on_text:
+                on_text(answer)
+            return answer
         turn_config = self.config.model_copy(update={
             "system_instruction": self.config.system_instruction + self._mention_block(message),
         })
@@ -1197,30 +1243,18 @@ def chat_loop(client: Any, model: str, personality: str = "") -> None:
         except Exception as error:
             print(f"GD: Request failed ({type(error).__name__}): {friendly_error(error)}", file=sys.stderr)
 
-def bring_to_foreground(hwnd: int) -> None:
-    if sys.platform != "win32":
-        return
+def startup_notice(text: str) -> None:
+    """Show a blocking warning before the desktop service is running."""
     try:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        user32.ShowWindow(hwnd, 9)
-        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0043)
-        user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0043)
-
-        foreground_hwnd = user32.GetForegroundWindow()
-        if foreground_hwnd == hwnd: return
-
-        current_thread_id = kernel32.GetCurrentThreadId()
-        foreground_thread_id = user32.GetWindowThreadProcessId(foreground_hwnd, None)
-        if foreground_thread_id and foreground_thread_id != current_thread_id:
-            user32.AttachThreadInput(current_thread_id, foreground_thread_id, True)
-            user32.SetForegroundWindow(hwnd)
-            user32.AttachThreadInput(current_thread_id, foreground_thread_id, False)
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        app = QApplication.instance() or QApplication([])
+        QMessageBox.warning(None, APP_NAME, text)
+    except ImportError:
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x30)
         else:
-            user32.SetForegroundWindow(hwnd)
-        user32.BringWindowToTop(hwnd)
-    except Exception as e:
-        log_debug(f"[FOCUS ERROR] {e}")
+            print(text, file=sys.stderr)
+
 
 def launch_chat_ui(
     client: Any,
@@ -1231,21 +1265,10 @@ def launch_chat_ui(
     start_mode: str = "chat",
     start_dir: str | None = None,
 ) -> None:
-    global _active_root, _active_hwnd, _ui_mode
-    try:
-        import tkinter as tk
-        from tkinter import messagebox
-    except ImportError as error:
-        raise RuntimeError("Tkinter is required.") from error
-
+    global _active_root, _ui_mode
     service = get_qt_service()
     if service is None:
-        # The chat UI lives in Qt now; without it a bare Tk window would be a
-        # broken half-migration, so refuse to start instead of degrading.
-        notice_root = tk.Tk()
-        notice_root.withdraw()
-        messagebox.showerror(APP_NAME, get_text("qt_required_msg", lang))
-        notice_root.destroy()
+        startup_notice(get_text("qt_required_msg", lang))
         return
 
     session = AssistantSession(client, model, personality)
@@ -1268,21 +1291,9 @@ def launch_chat_ui(
     # worker imports Faster-Whisper and warms its local model in the background.
     threading.Thread(target=warm_voice_model, daemon=True, name="gd-voice-preload").start()
 
-    root = tk.Tk()
+    root = ControllerLoop()
     _active_root = root
     _ui_mode = "chat"
-    root.title(f"{APP_NAME} {APP_VERSION}")
-    root.minsize(680, 500)
-    root.configure(padx=14, pady=14, bg=colors["background"])
-    # Chat mode lives in the Qt window; the Tk root stays withdrawn and only
-    # reappears when Code Mode packs its panel into it.
-    root.withdraw()
-
-    # The File/Mode menus stay tk.Menu objects as the source of truth for
-    # labels/commands; they are rendered by the Qt popup (menu_descriptors +
-    # invoke_menu_item) wherever the File/Mode buttons live.
-    file_menu = tk.Menu(root, tearoff=0)
-    mode_menu = tk.Menu(root, tearoff=0)
 
     hotkey_specs = (
         ("open", "hotkey_label", DEFAULT_HOTKEY),
@@ -1291,7 +1302,7 @@ def launch_chat_ui(
     )
 
     def apply_settings(values: dict[str, Any]) -> list[str]:
-        """Apply a settings payload built by either settings UI (Tk or Qt).
+        """Apply the Qt settings payload.
         Returns the hotkey actions whose registration failed."""
         nonlocal model, code_controller, theme, personality
         new_hotkeys: dict[str, str] = {}
@@ -1412,7 +1423,7 @@ def launch_chat_ui(
         }
 
     def finish_qt_settings(values: dict[str, Any]) -> None:
-        # Runs on the Tk thread (scheduled by open_qt_settings via root.after).
+        # Runs on the controller thread (scheduled by open_qt_settings via root.after).
         if not str(values.get("api_key") or "").strip():
             service.notice("Error", get_text("err_empty_key", lang), "error")
             return
@@ -1448,18 +1459,13 @@ def launch_chat_ui(
         if not open_qt_settings():
             log_debug("[QT] settings unavailable")
 
-    file_menu.add_command(label=get_text("skills_title", lang), command=lambda: open_skills_dialog())
-    file_menu.add_separator()
-    file_menu.add_command(label=get_text("menu_exit", lang), command=lambda: os._exit(0))
-
-    code_file_menu = tk.Menu(root, tearoff=0)
-    code_file_menu.add_command(label=get_text("menu_settings", lang), command=lambda: open_settings_dialog())
-    code_file_menu.add_command(label=get_text("skills_title", lang), command=lambda: open_code_skills_dialog())
-    code_file_menu.add_separator()
-    code_file_menu.add_command(label=get_text("menu_exit", lang), command=lambda: os._exit(0))
-
-    mode_bar = tk.Frame(root, bg=colors["panel"], padx=4, pady=3)
-    mode_bar.pack(fill=tk.X, side=tk.TOP, pady=(0, 8))
+    exit_item = (get_text("menu_exit", lang), lambda: os._exit(0))
+    file_menu = [(get_text("skills_title", lang), lambda: open_skills_dialog()), None, exit_item]
+    code_file_menu = [
+        (get_text("menu_settings", lang), open_settings_dialog),
+        (get_text("skills_title", lang), lambda: open_code_skills_dialog()),
+        None, exit_item,
+    ]
 
     store = ConversationStore()
     current_conv: dict[str, Any] | None = None
@@ -1471,7 +1477,8 @@ def launch_chat_ui(
         for conv in store.list_conversations("chat", include_archived=sidebar_archived):
             title = str(conv.get("title") or "...")
             label = title + suffix if conv.get("status") == "archived" else title
-            rows.append({"id": conv["id"], "label": label, "title": title})
+            rows.append({"id": conv["id"], "label": label, "title": title,
+                         "status": conv.get("status", "active")})
         return rows
 
     def push_sidebar_rows() -> None:
@@ -1545,6 +1552,7 @@ def launch_chat_ui(
             start_new_chat()
         else:
             push_sidebar_rows()
+        service.chat_op("forget_draft", {"id": conv_id})
         switch_to_code(conv_id)
 
     menu_button_rects: dict[str, list[int]] = {}
@@ -1553,8 +1561,8 @@ def launch_chat_ui(
         """Open the themed popup for a File/Mode menu. ``rects`` carries the
         live button rectangles (global coords) so a dismiss click swallowed by
         the popup's mouse grab can be replayed as a sibling menu open."""
-        menu_button_rects.clear()
-        menu_button_rects.update(dict(rects))
+        nonlocal menu_button_rects
+        menu_button_rects = dict(rects)
         try:
             service.on_menu_trigger(
                 lambda index: root.after(0, lambda: invoke_menu_item(menu, index))
@@ -1566,68 +1574,21 @@ def launch_chat_ui(
         except Exception as error:
             log_debug(f"[QT] menu failed: {error}")
 
-    def tk_button_rect(button: Any) -> list[int]:
-        return [
-            button.winfo_rootx(), button.winfo_rooty(),
-            button.winfo_width(), button.winfo_height(),
-        ]
-
-    def tk_menu_rects() -> dict[str, list[int]]:
-        return {"file": tk_button_rect(file_button), "mode": tk_button_rect(mode_button)}
-
-    file_button = tk.Button(
-        mode_bar,
-        text=get_text("menu_file", lang),
-        command=lambda: show_dropdown(file_menu, tk_menu_rects()),
-        relief=tk.FLAT,
-        bg=colors["panel"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-        padx=10,
-    )
-    file_button.pack(side=tk.LEFT)
-    mode_button = tk.Button(
-        mode_bar,
-        text=get_text("menu_mode", lang),
-        command=lambda: show_dropdown(mode_menu, tk_menu_rects()),
-        relief=tk.FLAT,
-        bg=colors["panel"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-        padx=10,
-    )
-    mode_button.pack(side=tk.LEFT)
-
     def handle_menu_dismiss(menu: Any, point: Any) -> None:
         """Replay a dismiss click the Qt popup's mouse grab swallowed: if the
         user hit the sibling File/Mode button, open that menu right away so
         switching menus stays one click (Esc and item picks arrive as None)."""
         if point is None:
             return
-        sibling_kind = "mode" if menu is file_menu else "file"
+        sibling_kind = "file" if menu is mode_menu else "mode"
         rect = menu_button_rects.get(sibling_kind)
         if not rect:
             return
         x, y = point
         if rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]:
-            show_dropdown(mode_menu if menu is file_menu else file_menu, menu_button_rects)
-
-    def capture_root_hwnd() -> None:
-        """Lazily resolve the Tk root's top-level hwnd for bring_to_foreground.
-        Only Code Mode needs it, and by then the root is actually mapped."""
-        global _active_hwnd
-        if _active_hwnd is not None:
-            return
-        try:
-            root.update_idletasks()
-            hwnd = root.winfo_id()
-            _active_hwnd = ctypes.windll.user32.GetParent(hwnd) or hwnd
-        except Exception as error:
-            log_debug(f"[HWND] capture failed: {error}")
-
-    root.protocol("WM_DELETE_WINDOW", root.withdraw)
+            show_dropdown(mode_menu if sibling_kind == "mode" else (
+                code_file_menu if _ui_mode == "code" else file_menu
+            ), menu_button_rects)
 
     pending_files: list[Path] = []
 
@@ -1734,18 +1695,9 @@ def launch_chat_ui(
         status.set(get_text("status_stopping", lang))
 
     def apply_chat_theme(theme_name: str, accent_color: str | None = None) -> None:
-        """Apply the shared appearance to both Qt windows and the Tk menu host."""
+        """Apply the shared appearance to both Qt windows."""
         nonlocal colors
         colors = get_theme(theme_name, accent_color)
-        root.configure(bg=colors["background"])
-        mode_bar.configure(bg=colors["panel"])
-        for button in (file_button, mode_button):
-            button.configure(
-                bg=colors["panel"],
-                fg=colors["foreground"],
-                activebackground=colors["button_active"],
-                activeforeground=colors["foreground"],
-            )
         service.chat_op("palette", {"palette": colors})
         service.code_op("palette", {"palette": colors})
 
@@ -1757,7 +1709,7 @@ def launch_chat_ui(
         extra_parts: list[Any] | None = None,
     ) -> None:
         stream_pieces: list[str] = []
-        stream_render_job: str | None = None
+        stream_render_job: asyncio.TimerHandle | None = None
         request_failed = False
         streamed = False
 
@@ -1791,7 +1743,7 @@ def launch_chat_ui(
         def finish():
             nonlocal active_stop_event
             if stream_render_job is not None:
-                root.after_cancel(stream_render_job)
+                stream_render_job.cancel()
             if not request_failed and reply:
                 persist_chat_message(request_conv, "assistant", reply)
             if active_stop_event is not stop_event:
@@ -1821,6 +1773,8 @@ def launch_chat_ui(
 
     def submit_message(text: str) -> None:
         nonlocal active_stop_event
+        if not inputs_enabled:
+            return
         message = str(text or "").strip()
         if not message and not pending_files: return
         if message and message.lower() in {"/quit", "/exit"}:
@@ -1926,10 +1880,12 @@ def launch_chat_ui(
             root.after(0, restore_ui)
 
     def start_voice_listening() -> None:
+        if not inputs_enabled:
+            return
         set_inputs_enabled(False)
         threading.Thread(target=perform_voice_request, daemon=True).start()
 
-    # Chat and Code intentionally share one Tk root. Switching modes never
+    # Chat and Code intentionally share one controller loop. Switching modes never
     # starts a second GD Assistant process, so the single-instance guard stays
     # meaningful and both modes can use the same configured API client.
     code_controller: Any | None = None
@@ -1978,7 +1934,6 @@ def launch_chat_ui(
         global _ui_mode
         _ui_mode = "chat"
         service.code_op("hide")
-        root.withdraw()
         service.chat_op("show")
         service.chat_op("focus_input")
 
@@ -2076,13 +2031,15 @@ def launch_chat_ui(
         root.destroy()
         os._exit(0)
 
-    mode_menu.add_command(label=get_text("mode_chat", lang), command=switch_to_chat)
-    mode_menu.add_command(label=get_text("mode_code", lang), command=switch_to_code)
-    mode_menu.add_separator()
-    mode_menu.add_command(label=get_text("mode_open_code_terminal", lang), command=open_terminal_code)
+    mode_menu = [
+        (get_text("mode_chat", lang), switch_to_chat),
+        (get_text("mode_code", lang), switch_to_code),
+        None,
+        (get_text("mode_open_code_terminal", lang), open_terminal_code),
+    ]
 
     def handle_chat_event(op: str, payload: Any) -> None:
-        """Dispatch a gesture from the Qt chat window (always on the Tk thread)."""
+        """Dispatch a gesture from the Qt chat window (always on the controller thread)."""
         nonlocal sidebar_archived, model, code_controller
         if op == "send":
             submit_message(str(payload or ""))
@@ -2137,6 +2094,7 @@ def launch_chat_ui(
                 open_chat_conversation(None)
             else:
                 push_sidebar_rows()
+            service.chat_op("forget_draft", {"id": conv_id})
         elif op == "sidebar_convert":
             conv_id, target_dir = payload
             convert_chat_to_code(str(conv_id), str(target_dir))
@@ -2365,15 +2323,7 @@ def main() -> int:
     lang = app_config.get("language", "en")
 
     if not check_single_instance():
-        try:
-            import tkinter as tk
-            from tkinter import messagebox
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showwarning("GD Assistant", get_text("already_running", lang))
-            root.destroy()
-        except Exception:
-            pass
+        startup_notice(get_text("already_running", lang))
         return 0
 
     parser = argparse.ArgumentParser(description="GD Assistant")
@@ -2407,8 +2357,8 @@ def main() -> int:
     personality = app_config.get("personality", DEFAULT_PERSONALITY)
 
     if not api_key or arguments.firstboot:
-        # Qt wizard is the primary path; the legacy Tk steps remain only as
-        # the fallback when the Qt layer is unavailable (migration rule).
+        # Desktop setup uses the same Qt service as Chat. Keep the legacy
+        # fallback for command-line sessions on machines without PySide.
         wizard_data: dict | None = None
         qt_wizard_ok = False
         try:
@@ -2434,6 +2384,9 @@ def main() -> int:
             log_debug(f"[QT] wizard failed: {error}")
 
         if not qt_wizard_ok:
+            if not (arguments.terminal or arguments.voice or arguments.code):
+                startup_notice(get_text("qt_required_msg", lang))
+                return 2
             lang_res = run_setup_wizard_lang()
             if not lang_res: return 2
             lang = lang_res
@@ -2524,7 +2477,6 @@ def main() -> int:
     else:
         def open_gui_safely():
             log_debug("[HOTKEY] Open hotkey fired")
-            global _active_root, _active_hwnd
             service = get_qt_service()
             if service is not None:
                 if _ui_mode == "code":
@@ -2537,18 +2489,7 @@ def main() -> int:
                     return
                 service.chat_op("show")
                 return
-            if _active_root is not None:
-                try:
-                    _active_root.deiconify()
-                    if _active_hwnd:
-                        bring_to_foreground(_active_hwnd)
-                    return
-                except Exception:
-                    pass
-            threading.Thread(
-                target=lambda: launch_chat_ui(client, model, lang, personality, theme),
-                daemon=True,
-            ).start()
+            log_debug("[QT] desktop service unavailable")
 
         tray_daemon = TrayDaemon(
             on_open_chat=open_gui_safely,
