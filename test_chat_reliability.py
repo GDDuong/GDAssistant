@@ -222,6 +222,24 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_effort_and_usage_follow_the_active_chat(self):
+        reply = response(types.Part(text="finished"))
+        reply.usage_metadata = SimpleNamespace(prompt_token_count=5000, candidates_token_count=12)
+        self.stream.return_value = [reply]
+        self.window.model_combo.effortChanged.emit("low")
+        self.assertEqual(main.load_app_config()["thinking_effort"], "low")
+        self.submit("Hello")
+        self.assertEqual(self.stream.call_args.kwargs["config"].thinking_config.thinking_level, "LOW")
+        self.assertIn("5,012", self.window.context_label.toolTip())
+        self.event("sidebar_new", None)
+        self.assertIn("~0", self.window.context_label.toolTip())
+        self.assertEqual(self.window.model_combo.effort, "low")
+        self.event("model_changed", "custom-model")
+        self.assertEqual(main.load_app_config()["thinking_effort"], "default")
+        self.assertTrue(self.window.context_bar.isHidden())
+        self.submit("Hello again")
+        self.assertIsNone(self.stream.call_args.kwargs["config"].thinking_config)
+
     def test_interrupted_reply_is_marked_and_not_saved_as_success(self):
         def chunks():
             yield response(types.Part(text="partial text"), tool("get_current_time"))

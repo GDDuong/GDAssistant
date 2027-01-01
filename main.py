@@ -17,6 +17,7 @@ import glob
 import tempfile
 import time
 
+from gd_core.chat_models import thinking_config, valid_effort
 from gd_core.attachments import display_summary, prepare_chat_message
 from gd_core.conversations import ConversationStore
 from gd_core.skills import SkillManager
@@ -60,7 +61,7 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.7-BETA"
+APP_VERSION = "v0.7.1-BETA"
 _active_root = None
 _ui_mode = "chat"
 _mutex_handle = None
@@ -494,6 +495,8 @@ def load_app_config() -> dict[str, Any]:
     config = {
         "model": DEFAULT_MODEL,
         "code_model": DEFAULT_CODE_MODEL,
+        "show_context_meter": True,
+        "thinking_effort": "default",
         "share_chat_code_model": True,
         "theme": DEFAULT_THEME,
         "accent_color": "",
@@ -1024,6 +1027,7 @@ def send_message_with_tools(
     history: list[Any],
     on_text: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
+    on_usage: Callable[[int], None] | None = None,
 ) -> str:
     from google.genai import types
 
@@ -1052,6 +1056,10 @@ def send_message_with_tools(
             return [], True
 
         def collect(chunk):
+            usage = getattr(chunk, "usage_metadata", None)
+            prompt = getattr(usage, "prompt_token_count", None)
+            if on_usage and prompt is not None:
+                on_usage(prompt + (getattr(usage, "candidates_token_count", None) or 0))
             for part in _response_parts(chunk):
                 parts.append(part)
                 text = getattr(part, "text", None)
@@ -1159,6 +1167,8 @@ class AssistantSession:
         self.client = client
         self.model = model
         self.types = types
+        self.effort = "default"
+        self.context_tokens = None
         self.skill_manager = SkillManager()
         self.skills = list(skills or [])
         self.base_system_instruction = get_system_instruction(personality)
@@ -1198,6 +1208,8 @@ class AssistantSession:
         stop_event: threading.Event | None = None,
         extra_parts: list[Any] | None = None,
     ) -> str:
+        model = self.model
+        self.context_tokens = None
         parts = [self.types.Part(text=message), *(extra_parts or [])]
         self.history.append(self.types.Content(role="user", parts=parts))
         # Only exact, read-only requests can skip both network trips.
@@ -1221,8 +1233,15 @@ class AssistantSession:
         turn_config = self.config.model_copy(update={
             "system_instruction": self.config.system_instruction + self._mention_block(message),
         })
+        turn_config.thinking_config = thinking_config(model, self.effort)
+
+        def usage(tokens):
+            if self.model == model:
+                self.context_tokens = tokens
+
         return send_message_with_tools(
-            self.client, self.model, turn_config, self.history, on_text=on_text, stop_event=stop_event,
+            self.client, model, turn_config, self.history, on_text=on_text, stop_event=stop_event,
+            on_usage=usage,
         )
 
 def chat_loop(client: Any, model: str, personality: str = "") -> None:
@@ -1272,6 +1291,22 @@ def launch_chat_ui(
         return
 
     session = AssistantSession(client, model, personality)
+    prefs = load_app_config()
+    effort = valid_effort(model, prefs.get("thinking_effort"))
+    show_context = bool(prefs.get("show_context_meter", True))
+
+    def refresh_context():
+        session.effort = effort
+        tokens = session.context_tokens
+        estimated = tokens is None
+        if estimated and show_context:
+            tokens = sum((len(part.text or "") + 3) // 4
+                         for turn in session.history for part in turn.parts or [])
+        service.chat_op("context", {
+            "visible": show_context, "tokens": tokens or 0, "estimated": estimated,
+            "model": model, "effort": effort,
+        })
+
     voice_app: Any = None
     colors = get_theme(theme, load_app_config().get("accent_color"))
 
@@ -1304,7 +1339,7 @@ def launch_chat_ui(
     def apply_settings(values: dict[str, Any]) -> list[str]:
         """Apply the Qt settings payload.
         Returns the hotkey actions whose registration failed."""
-        nonlocal model, code_controller, theme, personality
+        nonlocal model, code_controller, theme, personality, effort, show_context
         new_hotkeys: dict[str, str] = {}
         for action, _label_key, default_value in hotkey_specs:
             key = "hotkey" if action == "open" else f"hotkey_{action}"
@@ -1324,6 +1359,8 @@ def launch_chat_ui(
             log_debug(f"[SETTINGS] Hotkey registration failed for: {', '.join(failed_actions)}")
         save_api_key(str(values.get("api_key") or "").strip())
         new_chat_model = str(values.get("model") or "").strip() or DEFAULT_MODEL
+        effort = valid_effort(new_chat_model, values.get("thinking_effort"))
+        show_context = bool(values.get("show_context_meter", True))
         new_personality = str(values.get("personality") or "").strip()
         new_voice_device = values.get("voice_device")
         new_opacity = max(0.4, min(1.0, float(values.get("window_opacity", 0.93) or 0.93)))
@@ -1331,6 +1368,8 @@ def launch_chat_ui(
         accent_color = str(values.get("accent_color") or "").strip()
         save_app_config({
             "model": new_chat_model,
+            "thinking_effort": effort,
+            "show_context_meter": show_context,
             "code_model": str(values.get("code_model") or "").strip() or DEFAULT_CODE_MODEL,
             "share_chat_code_model": bool(values.get("share_chat_code_model", True)),
             "theme": values.get("theme") or DEFAULT_THEME,
@@ -1362,9 +1401,12 @@ def launch_chat_ui(
         apply_wake_settings()
         # Apply the selected chat model now; a Code panel is rebuilt using
         # the current share/separate-code-model choice on its next display.
+        if model != new_chat_model:
+            session.context_tokens = None
         model = new_chat_model
         personality = new_personality
         session.update_settings(model, personality)
+        refresh_context()
         service.chat_op("models", {
             "models": list(COMMON_GEMINI_MODELS),
             "model": model,
@@ -1403,6 +1445,8 @@ def launch_chat_ui(
             "api_key": get_api_key(),
             "models": list(COMMON_GEMINI_MODELS),
             "model": cfg.get("model", DEFAULT_MODEL),
+            "thinking_effort": effort,
+            "show_context_meter": show_context,
             "code_model": cfg.get("code_model", DEFAULT_CODE_MODEL),
             "share_chat_code_model": bool(cfg.get("share_chat_code_model", True)),
             "hotkey": cfg.get("hotkey", DEFAULT_HOTKEY),
@@ -1503,6 +1547,7 @@ def launch_chat_ui(
             skills=[str(item) for item in conv.get("skills") or []],
         )
         service.chat_op("clear")
+        refresh_context()
         for message in conv.get("messages") or []:
             content = str(message.get("content", ""))
             if message.get("role") == "user":
@@ -1519,6 +1564,7 @@ def launch_chat_ui(
         current_conv = None
         session = AssistantSession(client, model, personality, skills=selected)
         service.chat_op("clear")
+        refresh_context()
         push_sidebar_rows()
         push_skills()
 
@@ -1749,6 +1795,7 @@ def launch_chat_ui(
             if active_stop_event is not stop_event:
                 return
             if session is request_session:
+                refresh_context()
                 if request_failed:
                     if streamed:
                         service.chat_op("stream_replace", {"text": "".join(stream_pieces)})
@@ -1871,6 +1918,8 @@ def launch_chat_ui(
             root.after(0, lambda: add_message("GD", message))
         finally:
             def restore_ui():
+                if session is request_session:
+                    refresh_context()
                 status.set(get_text("status_ready", lang))
                 set_mic_label(get_text("btn_voice", lang))
                 set_inputs_enabled(True)
@@ -2040,7 +2089,7 @@ def launch_chat_ui(
 
     def handle_chat_event(op: str, payload: Any) -> None:
         """Dispatch a gesture from the Qt chat window (always on the controller thread)."""
-        nonlocal sidebar_archived, model, code_controller
+        nonlocal sidebar_archived, model, code_controller, effort
         if op == "send":
             submit_message(str(payload or ""))
         elif op == "stop":
@@ -2061,12 +2110,19 @@ def launch_chat_ui(
             open_skills_dialog()
         elif op == "settings_open":
             open_settings_dialog()
+        elif op == "thinking_changed":
+            effort = valid_effort(model, payload)
+            save_app_config({"thinking_effort": effort})
+            refresh_context()
         elif op == "model_changed":
             new_model = str(payload or "").strip() or DEFAULT_MODEL
             if new_model != model:
                 model = new_model
-                save_app_config({"model": model})
+                effort = "default"
+                save_app_config({"model": model, "thinking_effort": effort})
                 session.model = model
+                session.context_tokens = None
+                refresh_context()
                 if code_controller is not None:
                     code_controller.shutdown()
                     code_controller = None

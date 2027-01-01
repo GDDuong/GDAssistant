@@ -10,7 +10,7 @@ def check(exe):
     modules = archive.open_embedded_archive("PYZ.pyz").toc
     files = {name.replace("\\", "/") for name in archive.toc}
     required = {"tkinter", "tkinter.ttk", "tkinter.messagebox", "ui_tk.mdrender",
-                "ui_qt.chat_window", "ui_qt.code_window", "gd_core.providers", "faster_whisper"}
+                "gd_core.chat_models", "ui_qt.chat_window", "ui_qt.code_window", "gd_core.providers", "faster_whisper"}
     assert not required.difference(modules), required.difference(modules)
     for name in ("_tkinter.pyd", "pyi_rth__tkinter", "tcl90.dll", "tcl9tk90.dll",
                  "_tcl_data/init.tcl", "_tk_data/tk.tcl"):
@@ -24,4 +24,4 @@ def check(exe):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("dist/GD_Assistant-v0.7-BETA.exe"))
+    check(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("dist/GD_Assistant-v0.7.1-BETA.exe"))

@@ -44,6 +44,7 @@ from gd_core.code_settings import (
     permission_mode_label,
     permission_mode_options,
 )
+from gd_core.chat_models import efforts, valid_effort
 from gd_core.translations import get_text
 from ui_tk.themes import ACCENT_PRESETS, is_hex_color
 
@@ -296,6 +297,27 @@ class SettingsWindow(QWidget):
         self._section(layout, "chat_model_label")
         self._model_combo = self._new_model_combo(self._values.get("model"))
         layout.addWidget(self._model_combo)
+        row = QHBoxLayout()
+        label = QLabel(get_text("thinking", self._lang))
+        self._effort_combo = QComboBox()
+        label.setBuddy(self._effort_combo)
+        row.addWidget(label)
+        row.addWidget(self._effort_combo, 1)
+
+        def update_efforts(model, selected="default"):
+            model = model.strip()
+            self._effort_combo.clear()
+            for value in efforts(model):
+                self._effort_combo.addItem(get_text("effort_" + value, self._lang), value)
+            self._effort_combo.setCurrentIndex(self._effort_combo.findData(valid_effort(model, selected)))
+            self._effort_combo.setEnabled(self._effort_combo.count() > 1)
+
+        update_efforts(self._model_combo.currentText(), self._values.get("thinking_effort"))
+        self._model_combo.currentTextChanged.connect(update_efforts)
+        self._context_check = ToggleSwitch(get_text("show_context", self._lang), self._palette)
+        self._context_check.setChecked(bool(self._values.get("show_context_meter", True)))
+        row.addWidget(self._context_check)
+        layout.addLayout(row)
         layout.addSpacing(10)
 
         self._share_check = ToggleSwitch(
@@ -638,6 +660,8 @@ class SettingsWindow(QWidget):
         self.saved.emit({
             "api_key": api_key,
             "model": self._model_combo.currentText().strip(),
+            "thinking_effort": self._effort_combo.currentData(),
+            "show_context_meter": self._context_check.isChecked(),
             "code_model": self._code_combo.currentText().strip(),
             "share_chat_code_model": self._share_check.isChecked(),
             "hotkey": self._hotkey_edits["hotkey"].text().strip(),

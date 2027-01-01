@@ -14,6 +14,12 @@ Use this sequence for planning. Sections 1–9 retain the original roadmap and h
 - [ ] Make an explicit rollback copy of the profile before upgrading. Install over beta, then roll back on a clean Windows test machine. Check start menu shortcuts, startup, the tray, microphone selection, history, memory, saved Skills and the voice model cache. Compare release asset checksums and verify that a rejected upgrade leaves beta usable.
 - [ ] Publish a single consistent version only after the portable EXE, both installer recipes, runtime title, documentation and changelog agree. Keep the old beta downloadable.
 
+### v0.7.1-BETA | Chat controls
+
+- Show context usage by default in Chat. Allow hiding it in Settings. Distinguish estimated text from Gemini usage and leave unknown capacities unspecified.
+- Put thinking effort first in the model menu and mirror it in Settings. Reset to provider defaults on model changes.
+- Profile provider time separately from local work. Check more natural-language requests before expanding the exact local shortcuts.
+
 ### v0.8 · Finish desktop parity and make actions understandable
 
 - [ ] Complete keyboard navigation and visible focus. Add a discoverable conversation actions menu and search by title and message. Ensure search respects the archive filter and never changes the selected chat on its own.

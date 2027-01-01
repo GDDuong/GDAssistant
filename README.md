@@ -1,6 +1,6 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.7-BETA**.
+> A Windows desktop assistant powered by Google Gemini — **v0.7.1-BETA**.
 
 GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
 
@@ -8,7 +8,9 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 
 ## Highlights
 
-- **Qt desktop** — Qt is now the primary interface. Simple local clock and system status questions can run without a Gemini request.
+- **Local answers** — ask "What time is it?" or "System stats" with the default personality and no attachments or active Skills. These exact requests run locally.
+- **Context usage** — hover over the Chat footer to see counts. A tilde marks estimates from text alone. Attachments, system instructions and tool results can make actual usage higher. Hide it in Settings under Technical.
+- **Thinking effort** — open the Chat model menu or Settings under Technical. Changing the model resets effort to Default. Unknown model IDs use provider defaults and show a token count without a percentage.
 
 - **Chat Mode** — a desktop chat interface with optional voice input and spoken replies.
 - **Wake word** — say your summoning sentence (default "hey assistant") to start a hands-free voice conversation.
@@ -16,7 +18,7 @@ Gemini is the **brain**; GD Assistant is the **local hands**. The application ke
 - **Chat history** — saved conversations in a collapsible sidebar for both modes, archived or reopened anytime.
 - **Live streaming** — replies appear token-by-token with a Stop button; typed replies render markdown while voice replies stay plain.
 - **File attachments** — a **+** button next to the text box inserts one or more files into your next message in both Chat and Code Mode; text and Office documents (Word/Excel/PowerPoint) are quoted in full while images/PDFs are sent for the model to see.
-- **Light, Dark and OLED themes** — choose the appearance you prefer in Settings.
+- **Light and Dark themes** — choose the appearance you prefer in Settings.
 - **Flexible Gemini models** — let Chat and Code Mode share one model, or configure a different model for each.
 - **Local memory** — save and retrieve preferences or facts between sessions.
 - **Controlled desktop tools** — approved app launching, system information, screenshots, file search, and more.
@@ -166,48 +168,25 @@ python main.py
 
 The first launch opens the setup wizard to pick your theme, enter your Gemini API key with Chat and Code models, then choose your microphone, hotkey, and personality.
 
-## Building the releases
+## Building the executable
 
-This release ships as a portable Windows EXE built with PyInstaller. You can also build offline and web installers with [Inno Setup](https://jrsoftware.org/isinfo.php).
-
-### 1. Portable exe
+Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7-BETA.spec
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7.1-BETA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.7-BETA.exe
+dist\GD_Assistant-v0.7.1-BETA.exe
 ```
 
-### 2. Offline installer
+## Project Status
 
-Build the folder package first, then wrap it with Inno Setup (`iscc` is installed with Inno Setup, add it to `PATH` or use its full path):
+**Current version:** `v0.7.1-BETA`
 
-```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7-BETA-Setup.spec
-iscc installer\GD_Assistant-v0.7-BETA.iss
-```
+The Qt desktop is available in beta. Chat Mode is the current development focus. For the beta, use the [latest release](https://github.com/GDDuong/GDAssistant/releases/latest).
 
-The finished installer is created at:
-
-```text
-installer\Output\GD_Assistant-v0.7-BETA-Setup.exe
-```
-
-### 3. Web installer
-
-A small downloader that fetches the portable exe from the GitHub Release at install time, so upload `dist\GD_Assistant-v0.7-BETA.exe` to the release first, then build with its SHA-256 baked in for integrity checking:
-
-```powershell
-powershell -Command "(Get-FileHash 'dist\GD_Assistant-v0.7-BETA.exe' -Algorithm SHA256).Hash"
-iscc /DPortableSHA256=<hash-from-above> installer\GD_Assistant-v0.7-BETA-Web.iss
-```
-
-The finished installer is created at:
-
-```text
-installer\Output\GD_Assistant-v0.7-BETA-WebSetup.exe
-```
+See [CHANGELOG.md](CHANGELOG.md) for release notes.

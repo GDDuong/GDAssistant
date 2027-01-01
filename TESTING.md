@@ -119,3 +119,9 @@ Built from the disposable integration rehearsal with Qt Chat improvements and ex
 Run each script separately with python -B. All 93 checks passed across test_chat_reliability.py (27), test_chat_tools.py (15), test_skills.py (8), test_config_smoke.py (5), test_qt_chat_ui.py (11) and test_qt_smoke.py (27). test_packaging.py passed against the one-file EXE. An isolated profile with a dummy key answered a terminal clock question. The offscreen desktop reached a Qt animation tick and Faster-Whisper readiness from cached weights.
 
 Still to verify on a clean Windows profile: first download of speech weights, interactive desktop actions, installer and upgrade flows. The web installer needs a published asset and its matching hash. Code Mode remains WIP.
+
+## Chat v0.7.1-BETA | 2027-01-01
+
+Run each script separately with python -B. The six candidate suites (test_chat_reliability.py, test_chat_tools.py, test_skills.py, test_config_smoke.py, test_qt_chat_ui.py and test_qt_smoke.py) passed 94 checks including an end-to-end controller test for active Chat usage and model changes. test_chat_meters.py passed four more covering model capabilities, streamed and fallback usage, Settings persistence payloads and the model menu. A live Low effort request on gemini-3.5-flash-lite returned OK and a combined prompt and reply count of 2,391. Other effort choices were not all tested live. The installed google-genai 2.22.0 warns on XHIGH but serializes that value. Access to Argon and 2.5 Flash Lite was unavailable for the test account.
+
+For a performance check, time AssistantSession.ask after startup. Six exact clock questions had a median of 0.04 ms locally and six system stats calls had a median of 101 ms. Two live Gemini clock tool exchanges took 3.78 and 4.58 seconds. These are single-machine samples, not a general speedup for model calls.

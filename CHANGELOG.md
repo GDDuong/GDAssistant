@@ -6,6 +6,22 @@ All notable changes to GD Assistant are documented here.
 
 ---
 
+## v0.7.1-BETA
+
+### Highlights
+
+- **Context meter** — Chat shows how much of the context window is in use. Hover for token counts. A tilde marks estimates from chat text. Hide the meter in Settings.
+- **Thinking effort** — choose a supported level at the top of the model menu or in Settings. Switching models resets effort to Default.
+- **Custom models** — unknown models use provider defaults and show a token count without assuming a context limit.
+
+### Code Mode (WIP)
+
+Development remains paused. The desktop and CLI warnings remain in place. Use a disposable project copy.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.7-BETA...v0.7.1-BETA
+
+---
+
 ## v0.7-BETA
 
 ### Highlights

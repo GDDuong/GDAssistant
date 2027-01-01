@@ -60,6 +60,8 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QMenu,
+    QProgressBar,
     QCompleter,
     QFileDialog,
     QGraphicsOpacityEffect,
@@ -82,6 +84,7 @@ from PySide6.QtWidgets import (
 
 from ui_qt.contrast import text_on
 
+from gd_core.chat_models import context_limit, efforts
 from gd_core.translations import get_text
 from ui_qt.menu import PopupMenu, paint_glass_panel
 from ui_qt.motion import RiseEntrance, smooth_line
@@ -744,6 +747,35 @@ class SkillCompleter(QCompleter):
         return super().eventFilter(watched, event)
 
 
+class ChatModelCombo(QComboBox):
+    effortChanged = Signal(str)
+
+    def __init__(self, lang):
+        super().__init__()
+        self.lang = lang
+        self.effort = "default"
+
+    def showPopup(self):
+        menu = QMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        title = get_text("thinking", self.lang) + "  \u00b7  " + get_text("effort_" + self.effort, self.lang)
+        thinking = menu.addMenu(title)
+        choices = efforts(self.currentData())
+        thinking.setEnabled(len(choices) > 1)
+        for value in choices:
+            action = thinking.addAction(get_text("effort_" + value, self.lang))
+            action.setCheckable(True)
+            action.setChecked(value == self.effort)
+            action.triggered.connect(lambda checked, v=value: self.effortChanged.emit(v))
+        menu.addSeparator()
+        for i in range(self.count()):
+            action = menu.addAction(self.itemText(i))
+            action.setCheckable(True)
+            action.setChecked(i == self.currentIndex())
+            action.triggered.connect(lambda checked, idx=i: self.setCurrentIndex(idx))
+        menu.popup(self.mapToGlobal(QPoint(0, self.height())))
+
+
 class ChatWindow(QWidget):
     """Glass chat window. Ops in via apply_op, user intents out via event."""
 
@@ -862,7 +894,7 @@ class ChatWindow(QWidget):
         self.home_heading.setAlignment(Qt.AlignCenter)
         home_layout.addWidget(self.home_heading)
         home_layout.addSpacing(26)
-        self.composer = self._build_composer()
+        self.composer = self._build_composer(chat_controls=True)
         self.home_layout = home_layout
         self.home_composer_layout = QHBoxLayout()
         self.home_composer_layout.setContentsMargins(0, 0, 0, 0)
@@ -913,6 +945,15 @@ class ChatWindow(QWidget):
         grip.setFixedSize(16, 16)
         footer.addWidget(self._status_label)
         footer.addStretch(1)
+        self.context_label = QLabel()
+        self.context_bar = QProgressBar()
+        self.context_bar.setAccessibleName(get_text("context", self._lang))
+        self.context_bar.setRange(0, 1000)
+        self.context_bar.setFixedSize(58, 6)
+        self.context_bar.setTextVisible(False)
+        for widget in (self.context_label, self.context_bar):
+            widget.hide()
+            footer.addWidget(widget)
         footer.addWidget(self.settings_button)
         footer.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
         right_column.addLayout(footer)
@@ -922,7 +963,7 @@ class ChatWindow(QWidget):
         self._show_home()
         self._resize_input()
 
-    def _build_composer(self) -> QWidget:
+    def _build_composer(self, *, chat_controls=False) -> QWidget:
         composer = QWidget()
         composer.setObjectName("composer")
         layout = QVBoxLayout(composer)
@@ -971,7 +1012,11 @@ class ChatWindow(QWidget):
 
         controls = QHBoxLayout()
         controls.setSpacing(6)
-        self.model_combo = QComboBox()
+        if chat_controls:
+            self.model_combo = ChatModelCombo(self._lang)
+            self.model_combo.effortChanged.connect(lambda value: self.event.emit("thinking_changed", value))
+        else:
+            self.model_combo = QComboBox()
         self.model_combo.setObjectName("modelCombo")
         self.model_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.model_combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
@@ -1248,6 +1293,15 @@ class ChatWindow(QWidget):
         self._mention_color = QColor(palette.get("mention", palette["accent"]))
         self.setStyleSheet(chat_stylesheet(palette))
         self._skill_completer.popup().setStyleSheet(chat_stylesheet(palette))
+        if isinstance(self.model_combo, ChatModelCombo):
+            self.model_combo.setStyleSheet(
+                f"QMenu {{background:{palette['panel']}; color:{palette['foreground']}; border:1px solid {palette['border']}}}"
+                f"QMenu::item {{padding:6px 24px}} QMenu::item:selected {{background:{palette['button_active']}}}"
+            )
+            self.context_bar.setStyleSheet(
+                f"QProgressBar {{background:{palette['border']}; border:none; border-radius:3px}}"
+                f"QProgressBar::chunk {{background:{palette['accent']}; border-radius:3px}}"
+            )
         self.sidebar.apply_palette(palette)
         self._restyle_user_bubbles()
         self._restyle_range(0, self.transcript.document().characterCount())
@@ -1484,6 +1538,23 @@ class ChatWindow(QWidget):
                 self._header.set_title(str(data["header"]))
             if data.get("models") is not None:
                 self._set_models(data)
+        elif op == "context":
+            self.model_combo.effort = data["effort"]
+            limit = context_limit(data["model"])
+            tokens = data["tokens"]
+            self.context_label.setVisible(data["visible"])
+            self.context_bar.setVisible(data["visible"] and limit is not None)
+            prefix = "~" if data["estimated"] else ""
+            value = f"{tokens:,}"
+            capacity = get_text("unknown_limit", self._lang)
+            if limit:
+                capacity = f"{limit:,}"
+                value = f"{tokens / limit:.1%}" if tokens >= limit / 1000 or not tokens else "<0.1%"
+                self.context_bar.setValue(min(1000, round(tokens * 1000 / limit)))
+            self.context_label.setText(f"{get_text('context', self._lang)} {prefix}{value}")
+            source = get_text("context_estimate" if data["estimated"] else "context_reported", self._lang)
+            for widget in (self.context_label, self.context_bar):
+                widget.setToolTip(f"{source}\n{prefix}{tokens:,} / {capacity}")
         elif op == "show":
             self._op_show()
         elif op == "hide":
