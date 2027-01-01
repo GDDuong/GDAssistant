@@ -123,6 +123,22 @@ class ChatUiTests(unittest.TestCase):
         self.assertEqual(events.count(("stop", None)), 1)
         self.assertEqual(w.input_box.toPlainText(), "next")
 
+    def test_copy_buttons_and_blocks(self):
+        from ui_qt.message_actions import code_blocks
+        w = self.chat()
+        text = "Sample\n~~~py\n  x = 1\n~~~"
+        w.apply_op("append", dict(speaker="GD", text=text, markdown=True))
+        self.app.processEvents()
+        buttons = w.actions_bar.rows[-1][1].findChildren(QPushButton)
+        with patch("ui_qt.message_actions.QApplication.clipboard") as clipboard:
+            buttons[0].click()
+            clipboard.return_value.setText.assert_called_with(text)
+            buttons[1].click()
+            clipboard.return_value.setText.assert_called_with("  x = 1")
+        self.assertEqual(len(list(code_blocks(text + "\n" + text))), 2)
+        w.apply_op("clear")
+        self.assertFalse(w.actions_bar.rows)
+
     def test_browser_links_survive_stream_and_theme_change(self):
         from PySide6.QtCore import QUrl
         w = self.chat()

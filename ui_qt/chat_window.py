@@ -89,6 +89,7 @@ from PySide6.QtWidgets import (
 
 from ui_qt.contrast import text_on
 from ui_qt.greetings import next_greeting
+from ui_qt.message_actions import MessageActions
 
 from gd_core.chat_models import context_limit, efforts
 from gd_core.translations import get_text
@@ -383,6 +384,11 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     QListView#skillPopup::item {{ padding: 6px 9px; border-radius: 6px; }}
     QListView#skillPopup::item:hover {{ background: {_rgba(foreground, 22)}; }}
     QListView#skillPopup::item:selected {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; }}
+    QPushButton#messageAction {{
+        color: {palette["muted"]}; border: none; border-radius: 6px;
+        background: transparent; padding: 3px 6px; font-size: 9pt;
+    }}
+    QPushButton#messageAction:hover, QPushButton#messageAction:focus {{ background: {palette["button_active"]}; }}
     QPushButton#toolCalls {{
         background: {palette["button"]}; color: {palette["muted"]};
         border-radius: 7px; padding: 4px 8px; font-size: 9pt;
@@ -1041,6 +1047,7 @@ class ChatWindow(QWidget):
         self.transcript = QTextBrowser()
         self.transcript.setObjectName("transcript")
         self.transcript.setOpenLinks(False)
+        self.actions_bar = MessageActions(self)
         self.transcript.anchorClicked.connect(self._open_chat_link)
         self.transcript.viewport().installEventFilter(self)
         chat_layout.addWidget(self.transcript, 1)
@@ -1193,6 +1200,8 @@ class ChatWindow(QWidget):
         if (hasattr(self, "transcript") and watched is self.transcript.viewport()
                 and event.type() == QEvent.Resize):
             self._resize_user_bubbles()
+            if hasattr(self, "actions_bar"):
+                self.actions_bar.schedule()
         if watched is self.input_box and event.type() == QEvent.KeyPress:
             if self._skill_completer.popup().isVisible():
                 return False
@@ -1761,6 +1770,7 @@ class ChatWindow(QWidget):
                 bool(data.get("markdown")),
             )
         elif op == "clear":
+            self.actions_bar.clear()
             self.transcript.clear()
             self._streaming = False
             if data.get("conversation"):
@@ -1973,6 +1983,8 @@ class ChatWindow(QWidget):
             self._insert_mentions(cursor, text)
         cursor.insertText("\n\n")
         self._reset_tail_formats()
+        if hasattr(self, "actions_bar"):
+            self.actions_bar.add(text, speaker.lower().startswith("you"))
         self._scroll_end()
 
     def _bubble_max_width(self) -> int:
@@ -2134,6 +2146,8 @@ class ChatWindow(QWidget):
             return
         cursor.insertText("\n\n")
         self._reset_tail_formats()
+        if hasattr(self, "actions_bar"):
+            self.actions_bar.add(text)
         self._streaming = False
         self._scroll_end()
 

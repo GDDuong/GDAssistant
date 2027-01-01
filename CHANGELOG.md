@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Copy a full response or pick a fenced code block to copy without Markdown fences.
+
 - Added the [MIT License](LICENSE) for GD Assistant.
 
 - Press Escape to stop the current reply without discarding your draft.
