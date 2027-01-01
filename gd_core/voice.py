@@ -29,9 +29,15 @@ def play_mp3_native(file_path: str) -> None:
     """Play an MP3 file natively on Windows using the Win32 MCI API."""
     mci = ctypes.windll.winmm.mciSendStringW
     mci("close tts_audio", None, 0, 0)
-    mci(f'open "{file_path}" type mpegvideo alias tts_audio', None, 0, 0)
-    mci("play tts_audio wait", None, 0, 0)
-    mci("close tts_audio", None, 0, 0)
+    error = mci(f'open "{file_path}" type mpegvideo alias tts_audio', None, 0, 0)
+    if error:
+        raise OSError(error, "MCI could not open the speech audio")
+    try:
+        error = mci("play tts_audio wait", None, 0, 0)
+        if error:
+            raise OSError(error, "MCI could not play the speech audio")
+    finally:
+        mci("close tts_audio", None, 0, 0)
 
 
 def get_input_devices() -> list[tuple[int, str]]:
@@ -229,25 +235,26 @@ class VoiceAssistant:
 def get_voice_assistant(debug: bool = False, device: int | str | None = None) -> VoiceAssistant:
     """Return the one shared, locally cached speech-to-text model instance."""
     global _shared_voice_assistant, _voice_input_device
-    if device is not None:
-        _voice_input_device = device
-
     # Keep initialization out of the GUI thread. If a microphone request arrives
     # while preloading is still in progress, its worker waits here without
     # creating or downloading a second Whisper model.
     with _voice_model_lock:
+        if device is not None:
+            _voice_input_device = device
         if _shared_voice_assistant is None:
             _shared_voice_assistant = VoiceAssistant(debug=debug, device=_voice_input_device)
-        elif debug:
-            _shared_voice_assistant.debug = True
+        else:
+            _shared_voice_assistant.device = _voice_input_device
+            if debug:
+                _shared_voice_assistant.debug = True
         return _shared_voice_assistant
 
 
 def set_voice_input_device(device: int | str | None) -> None:
     """Point the shared assistant at a new microphone without reloading models."""
     global _voice_input_device
-    _voice_input_device = device
     with _voice_model_lock:
+        _voice_input_device = device
         if _shared_voice_assistant is not None:
             _shared_voice_assistant.device = device
 

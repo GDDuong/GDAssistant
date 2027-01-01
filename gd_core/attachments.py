@@ -51,6 +51,41 @@ def prepare_message(text: str, file_paths: list[Any], debug: bool = False) -> tu
     return request_text, binary_paths
 
 
+def prepare_chat_message(text: str, paths: list[Path]) -> tuple[str, list[Any]]:
+    """Snapshot Chat attachments once, before clearing the draft or saving history."""
+    if not paths:
+        return text, []
+    from google.genai import types
+
+    sections = [text.strip()] if text.strip() else []
+    parts = []
+    binary_names = []
+    for path in paths:
+        try:
+            raw = path.read_bytes()
+            mime = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            if path.suffix.lower() == ".pdf" or raw.startswith(b"%PDF-"):
+                mime = "application/pdf"
+            if mime == "application/pdf" or mime.startswith("image/"):
+                if not raw:
+                    raise ValueError("Empty attachment")
+                content = None
+            else:
+                content = _decode_text(path, raw, rich_strings=True)
+                if content is None and path.suffix.lower() in OFFICE_SUFFIXES:
+                    raise ValueError("No readable document content")
+        except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
+            raise OSError(path.name) from error
+        if content is None:
+            parts.append(types.Part.from_bytes(data=raw, mime_type=mime))
+            binary_names.append(str(path))
+        else:
+            sections.append(f"Attached file: {path}\n```\n{content}\n```")
+    if binary_names:
+        sections.append("Attached files sent separately as attachments: " + ", ".join(binary_names))
+    return "\n\n".join(sections), parts
+
+
 def display_summary(file_paths: list[Any]) -> str:
     """Short on-screen note listing attached file names."""
     names = ", ".join(Path(path).name for path in file_paths)
@@ -81,9 +116,12 @@ def _read_text_file(path: Path) -> str | None:
         raw = path.read_bytes()
     except OSError:
         return None
+    return _decode_text(path, raw)
 
+
+def _decode_text(path: Path, raw: bytes, *, rich_strings: bool = False) -> str | None:
     if path.suffix.lower() in OFFICE_SUFFIXES:
-        text = _extract_office_text(raw)
+        text = _extract_office_text(raw, rich_strings=rich_strings)
     else:
         # Control bytes outside tab/newline/CR mark a file as binary; anything
         # left is decoded strictly as UTF-8, falling back to the Windows
@@ -105,7 +143,7 @@ def _read_text_file(path: Path) -> str | None:
     return text
 
 
-def _extract_office_text(raw: bytes) -> str | None:
+def _extract_office_text(raw: bytes, *, rich_strings: bool = False) -> str | None:
     """Pull readable text out of Word/Excel/PowerPoint XML archives."""
     import io
 
@@ -142,7 +180,7 @@ def _extract_office_text(raw: bytes) -> str | None:
             if (match := re.fullmatch(r"xl/worksheets/sheet(\d+)\.xml", info.filename))
         )
         if sheet_names:
-            shared = _shared_strings(archive)
+            shared = _shared_strings(archive, rich_strings)
             blocks = []
             for number, name in sheet_names:
                 xml = _archive_member_text(archive, name) or ""
@@ -167,8 +205,17 @@ def _archive_member_text(archive: zipfile.ZipFile, name: str) -> str | None:
         return None
 
 
-def _shared_strings(archive: zipfile.ZipFile) -> list[str]:
+def _shared_strings(archive: zipfile.ZipFile, rich_strings: bool = False) -> list[str]:
     xml = _archive_member_text(archive, "xl/sharedStrings.xml") or ""
+    if rich_strings and xml:
+        from xml.etree import ElementTree
+        try:
+            root = ElementTree.fromstring(xml)
+        except ElementTree.ParseError as error:
+            raise ValueError("Invalid shared strings") from error
+        # The shared-string index counts cells, not the formatting runs in a cell.
+        return ["".join(t.text or "" for t in item.findall("{*}t") + item.findall("{*}r/{*}t"))
+                for item in root.findall("{*}si")]
     return [_unescape(item) for item in re.findall(r"<t(?: [^>]*)?>(.*?)</t>", xml, re.DOTALL)]
 
 

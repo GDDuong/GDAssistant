@@ -1,6 +1,6 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.6-ALPHA**.
+> A Windows desktop assistant powered by Google Gemini — currently in **v0.6.1-ALPHA**.
 
 GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
 
@@ -170,18 +170,18 @@ Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6-ALPHA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.1-ALPHA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.6-ALPHA.exe
+dist\GD_Assistant-v0.6.1-ALPHA.exe
 ```
 
 ## Project Status
 
-**Current version:** `v0.6-ALPHA`
+**Current version:** `v0.6.1-ALPHA`
 
 This branch previews the Qt interface. Chat Mode is the current development focus. For the beta, use the [latest release](https://github.com/GDDuong/GDAssistant/releases/latest).
 

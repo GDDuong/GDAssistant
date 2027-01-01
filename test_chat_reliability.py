@@ -4,6 +4,7 @@ import tempfile
 import threading
 import tkinter as tk
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -30,6 +31,22 @@ class ToolTests(unittest.TestCase):
         self.models = self.client.models
         self.stop = threading.Event()
         self.session = main.AssistantSession(self.client)
+
+    def test_fallback_after_tool_preamble_keeps_final_text_and_ids(self):
+        calls = [types.Part(function_call=types.FunctionCall(name="get_current_time", id=ident),
+                            thought_signature=b"signed") for ident in ("one", "two", None)]
+        self.models.generate_content_stream.side_effect = [
+            [response(types.Part(text="Checking"), *calls)], OSError("stream unavailable")
+        ]
+        self.models.generate_content.return_value = response(
+            types.Part(text="internal", thought=True), types.Part(text="Done"))
+        visible = []
+        answer = self.session.ask_stream("test", visible.append)
+        self.assertEqual(answer, "Checking\n\nDone")
+        self.assertEqual("".join(visible), answer)
+        contents = self.models.generate_content.call_args.kwargs["contents"]
+        self.assertEqual(contents[-2].parts[1:], calls)
+        self.assertEqual([part.function_response.id for part in contents[-1].parts], ["one", "two", None])
 
     def test_stop_at_stream_end_skips_dispatch_and_continuation(self):
         def chunks():
@@ -71,13 +88,20 @@ class ToolTests(unittest.TestCase):
 
     def test_denied_confirmations_never_dispatch(self):
         for name, args in (("close_app", {"app_name": "test"}), ("minimize_all", {}),
-                           ("press_key", {"key": "alt+f4"}), ("press_key", {"key": "ctrl+w"})):
+                           ("press_key", {"key": "ctrl+w"}), ("press_key", {"key": "Ctrl + W"})):
             with self.subTest(name=name, args=args), patch.object(main, name) as run, \
                     patch.object(main, "confirm_action", return_value=False) as confirm:
                 result = main.execute_tool_call(name, args)
                 confirm.assert_called_once()
                 run.assert_not_called()
                 self.assertEqual(result["status"], "FAILURE")
+
+    def test_blocked_keys_never_offer_approval_or_reach_keyboard(self):
+        with patch.object(main, "confirm_action") as confirm, patch("gd_core.local_tools.pyautogui.hotkey") as send:
+            for key in ("alt+f4", "Alt + F4", "ctrl+alt+del", "win+l"):
+                self.assertEqual(main.execute_tool_call("press_key", {"key": key})["status"], "FAILURE")
+            confirm.assert_not_called()
+            send.assert_not_called()
 
     def test_stop_between_tools_keeps_history_valid(self):
         self.models.generate_content_stream.side_effect = [
@@ -183,6 +207,65 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_interrupted_reply_is_marked_and_not_saved_as_success(self):
+        def chunks():
+            yield response(types.Part(text="partial text"), tool("get_current_time"))
+            raise OSError("dropped")
+
+        self.stream.return_value = chunks()
+        with patch.object(main, "execute_tool_call") as run:
+            self.submit("hello")
+        run.assert_not_called()
+        self.client.models.generate_content.assert_not_called()
+        visible = self.window.transcript.toPlainText()
+        self.assertIn("partial text", visible)
+        self.assertIn("interrupted", visible.lower())
+        conv, = self.store.list_conversations("chat")
+        self.assertEqual([msg["role"] for msg in conv["messages"]], ["user"])
+
+    def queue(self, path):
+        self.event("attach_files", [str(path)])
+
+    def test_missing_attachment_keeps_draft_and_does_not_send(self):
+        path = self.folder / "missing.pdf"
+        self.queue(path)
+        with patch("tkinter.messagebox.showerror") as error:
+            self.window.input_box.setPlainText("draft")
+            self.window.send_button.click()
+            self.assertEqual(self.window.input_box.toPlainText(), "draft")
+            self.assertIn(path.name, str(self.ui.notice.call_args))
+        self.stream.assert_not_called()
+        self.assertFalse(any(c["messages"] for c in self.store.list_conversations("chat")))
+
+    def test_ascii_pdf_is_binary_and_rich_xlsx_cells_stay_together(self):
+        pdf = self.folder / "doc.PDF"
+        pdf.write_bytes(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF")
+        sheet = self.folder / "data.xlsx"
+        with zipfile.ZipFile(sheet, "w") as z:
+            z.writestr("xl/sharedStrings.xml", '<sst><si><r><t>First </t></r><r><t>label</t></r></si><si><t>Second</t></si></sst>')
+            z.writestr("xl/worksheets/sheet1.xml", '<worksheet><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row></worksheet>')
+        self.queue(pdf)
+        self.queue(sheet)
+        self.submit("read")
+        parts = self.stream.call_args.kwargs["contents"][0].parts
+        self.assertIn("First label | Second", parts[0].text)
+        self.assertNotIn("%PDF", parts[0].text)
+        self.assertEqual(parts[1].inline_data.mime_type, "application/pdf")
+        self.assertEqual(parts[1].inline_data.data, pdf.read_bytes())
+
+    def test_delayed_microphone_error_restores_ui(self):
+        self.window.mic_button.click()
+        pending = []
+        self.root.after = lambda delay, callback: pending.append(callback)
+        with patch("gd_core.voice.get_voice_assistant") as get_voice:
+            get_voice.return_value.listen_dynamic.side_effect = OSError("disconnected")
+            self.thread.call_args.kwargs["target"]()
+        for cb in pending:
+            cb()
+        visible = self.window.transcript.toPlainText()
+        self.assertIn("microphone", visible.lower())
+        self.assertTrue(self.window.input_box.isEnabled())
+
     def test_skills_preserve_messages_and_rename(self):
         self.submit("hello")
         conv, = self.store.list_conversations("chat")
@@ -193,6 +276,26 @@ class ChatWindowTests(unittest.TestCase):
         self.assertEqual(saved["messages"], conv["messages"])
         self.assertEqual(saved["title"], "renamed")
         self.assertEqual(saved["skills"], ["user:sample"])
+
+    def test_failed_voice_hotkey_save_preserves_working_binding(self):
+        previous = {"voice": {"keys": "ctrl+alt+9", "handle": "old", "callback": lambda: None}}
+        with patch.object(main, "get_api_key", return_value="dummy"), patch("gd_core.voice.get_input_devices", return_value=[]), \
+                patch.object(main, "_hotkey_registry", previous), \
+                patch.object(main, "update_hotkey", side_effect=lambda action, keys: action != "voice"):
+            self.event("settings_open", None)
+            values = self.ui.open_settings.call_args.args[0]
+            self.ui.on_settings_saved.call_args.args[0](dict(values, hotkey_voice="wrong"))
+            self.assertEqual(self.ui.notice.call_args.args[2], "warning")
+        self.assertEqual(main.load_app_config()["hotkey_voice"], "ctrl+alt+9")
+
+    def test_fallback_is_shown_and_saved_exactly_once(self):
+        self.stream.side_effect = [[response(types.Part(text="One"), tool("get_current_time"))], OSError("offline")]
+        self.client.models.generate_content.return_value = response(types.Part(text="Final answer"))
+        self.submit("hello")
+        visible = self.window.transcript.toPlainText()
+        self.assertEqual(visible.count("Final answer"), 1)
+        conv, = self.store.list_conversations("chat")
+        self.assertEqual(conv["messages"][-1]["content"], "One\n\nFinal answer")
 
     def test_model_keeps_exchange(self):
         self.submit("hello")

@@ -16,7 +16,7 @@ import glob
 import tempfile
 import time
 
-from gd_core.attachments import display_summary, load_binary_parts, prepare_message
+from gd_core.attachments import display_summary, prepare_chat_message
 from gd_core.conversations import ConversationStore
 from gd_core.skills import SkillManager
 from gd_core.translations import get_text
@@ -25,6 +25,7 @@ from ui_tk.themes import get_theme, is_hex_color
 from ui_tk.tray import TrayDaemon
 
 from gd_core.local_tools import (
+    BLOCKED_HOTKEYS,
     close_app,
     forget_info,
     get_all_memory,
@@ -58,7 +59,7 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.6-ALPHA"
+APP_VERSION = "v0.6.1-ALPHA"
 _active_root = None
 _active_hwnd = None
 _ui_mode = "chat"
@@ -385,6 +386,15 @@ def _confirm_chat_action(prompt: str, stop_event: threading.Event | None) -> boo
     return confirm_action(prompt) and not (stop_event and stop_event.is_set())
 
 
+def _press_chat_key(args: dict[str, Any], stop_event: threading.Event | None = None) -> dict[str, str]:
+    key = str(args.get("key", ""))
+    normalized = "".join(key.lower().split())
+    if normalized not in BLOCKED_HOTKEYS and any(combo in normalized for combo in ("alt+f4", "ctrl+w")):
+        if not _confirm_chat_action(f"Execute shortcut '{key}'?", stop_event):
+            return {"status": "FAILURE", "message": "User blocked key action via security modal."}
+    return press_key(key)
+
+
 TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
     "open_app": lambda args: open_app(args.get("app_name")),
     "close_app": lambda args, stop_event=None: (
@@ -408,12 +418,7 @@ TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
         int(args.get("clicks", 1)),
     ),
     "type_text": lambda args: type_text(str(args.get("text", ""))),
-    "press_key": lambda args, stop_event=None: (
-        press_key(str(args.get("key", "")))
-        if not any(blocked in str(args.get("key", "")).lower() for blocked in ["alt+f4", "ctrl+w"])
-        or _confirm_chat_action(f"Execute shortcut '{args.get('key')}'?", stop_event)
-        else {"status": "FAILURE", "message": "User blocked key action via security modal."}
-    ),
+    "press_key": _press_chat_key,
     "scroll_screen": lambda args: scroll_screen(int(args.get("amount", 0))),
     "set_timer": lambda args: set_timer(args.get("seconds"), str(args.get("label", ""))),
     "cancel_timer": lambda args: cancel_timer(str(args.get("label", ""))),
@@ -607,14 +612,23 @@ _hotkey_registry: dict[str, dict[str, Any]] = {}
 
 def register_hotkey(action: str, keys: str, callback) -> bool:
     """Bind (or rebind) a global shortcut for a named action."""
-    unregister_hotkey(action)
+    previous = _hotkey_registry.get(action)
+    if previous and previous["handle"] is not None and previous["keys"] == keys:
+        previous["callback"] = callback
+        return True
+    binding = {"keys": keys, "callback": callback}
     try:
         import keyboard
-        handle = keyboard.add_hotkey(keys, callback)
+        # keyboard indexes removers by callback too. Keep each binding distinct.
+        binding["handle"] = keyboard.add_hotkey(keys, lambda: binding["callback"]())
     except Exception as error:
+        if previous is None:
+            _hotkey_registry[action] = {"keys": "", "handle": None, "callback": callback}
         log_debug(f"[HOTKEY] Failed to register '{keys}' for '{action}': {error}")
         return False
-    _hotkey_registry[action] = {"keys": keys, "handle": handle, "callback": callback}
+    if previous and previous["handle"] is not None:
+        unregister_hotkey(action)
+    _hotkey_registry[action] = binding
     log_debug(f"[HOTKEY] Registered '{keys}' for '{action}'")
     return True
 
@@ -633,8 +647,8 @@ def update_hotkey(action: str, keys: str) -> bool:
     """Re-point an already-bound action at a new key combination."""
     entry = _hotkey_registry.get(action)
     if entry is None:
-        return True
-    if entry["keys"] == keys:
+        return False
+    if entry["keys"] == keys and entry["handle"] is not None:
         return True
     log_debug(f"[HOTKEY] Rebinding '{action}': '{entry['keys']}' -> '{keys}'")
     return register_hotkey(action, keys, entry["callback"])
@@ -975,6 +989,10 @@ def _response_parts(item: Any) -> list[Any]:
     content = getattr(candidates[0], "content", None) if candidates else None
     return list(getattr(content, "parts", None) or [])
 
+class ChatStreamInterrupted(RuntimeError):
+    """The provider stopped after partial output. Do not retry the turn."""
+
+
 def send_message_with_tools(
     client: Any,
     model: str,
@@ -1008,25 +1026,30 @@ def send_message_with_tools(
         request_config = config.model_copy(update={"system_instruction": config.system_instruction + memory_prompt})
         if stopped():
             return [], True
+
+        def collect(chunk):
+            for part in _response_parts(chunk):
+                parts.append(part)
+                text = getattr(part, "text", None)
+                if text and not getattr(part, "thought", False):
+                    emit_text(text)
+
         try:
             stream = client.models.generate_content_stream(model=model, contents=turn_contents, config=request_config)
             for chunk in stream:
                 if stopped():
                     return parts, True
-                for part in _response_parts(chunk):
-                    parts.append(part)
-                    text = getattr(part, "text", None)
-                    if text and not getattr(part, "thought", False):
-                        emit_text(text)
+                collect(chunk)
         except Exception as error:
             if stopped():
                 return parts, True
             if parts:
                 log_debug(f"[GEMINI API] Stream interrupted mid-response: {type(error).__name__}: {error}")
-                return parts, True
+                raise ChatStreamInterrupted("Reply interrupted before completion.") from error
             log_debug(f"[GEMINI API] Streaming unavailable ({type(error).__name__}); using standard request.")
             response = client.models.generate_content(model=model, contents=turn_contents, config=request_config)
-            return ([], True) if stopped() else (_response_parts(response), False)
+            if not stopped():
+                collect(response)
         return parts, stopped()
 
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
@@ -1071,10 +1094,11 @@ def send_message_with_tools(
             if stopped():
                 return "".join(streamed_pieces)
             result_parts.append(
-                types.Part.from_function_response(
+                types.Part(function_response=types.FunctionResponse(
+                    id=getattr(tool_call, "id", None),
                     name=tool_call.name,
                     response={"result": result},
-                )
+                ))
             )
             if tool_call.name == "take_screenshot" and result.get("status") == "SUCCESS":
                 image_path = result.get("path")
@@ -1278,6 +1302,9 @@ def launch_chat_ui(
             action for action, keys in new_hotkeys.items()
             if not update_hotkey(action, keys)
         ]
+        for action, _, default in hotkey_specs:
+            if action in failed_actions:
+                new_hotkeys[action] = _hotkey_registry.get(action, {}).get("keys") or default
         log_debug(
             "[SETTINGS] Saved. Hotkeys: "
             + ", ".join(f"{action}={keys}" for action, keys in new_hotkeys.items())
@@ -1727,7 +1754,7 @@ def launch_chat_ui(
         request_session: AssistantSession,
         request_conv: dict[str, Any] | None,
         stop_event: threading.Event,
-        binary_paths: list[Path] | None = None,
+        extra_parts: list[Any] | None = None,
     ) -> None:
         stream_pieces: list[str] = []
         stream_render_job: str | None = None
@@ -1753,8 +1780,10 @@ def launch_chat_ui(
             root.after(0, schedule_stream_render)
 
         try:
-            extra_parts = load_binary_parts(binary_paths, debug=DEBUG_CONSOLE) if binary_paths else None
             reply = request_session.ask_stream(message, on_chunk, stop_event, extra_parts=extra_parts)
+        except ChatStreamInterrupted:
+            request_failed = True
+            reply = ("\n\n" if streamed else "") + get_text("reply_interrupted", lang)
         except Exception as error:
             request_failed = True
             reply = get_text("request_failed", lang).format(error=friendly_error(error))
@@ -1797,15 +1826,20 @@ def launch_chat_ui(
         if message and message.lower() in {"/quit", "/exit"}:
             root.destroy()
             os._exit(0)
-        service.chat_op("clear_input")
         files = list(pending_files)
+        try:
+            request_text, extra_parts = prepare_chat_message(message, files)
+        except OSError as error:
+            warning = get_text("attachment_failed", lang).format(name=str(error))
+            service.notice(get_text("attach_files_title", lang), warning, "error")
+            return
+        service.chat_op("clear_input")
         clear_attachments()
         if files:
             summary = display_summary(files)
             add_message("You", f"{message}\n{summary}" if message else summary)
         else:
             add_message("You", message)
-        request_text, binary_paths = prepare_message(message, files, debug=DEBUG_CONSOLE)
         request_conv = ensure_current_conversation(message or display_summary(files))
         persist_chat_message(request_conv, "user", request_text)
         stop_event = threading.Event()
@@ -1816,12 +1850,13 @@ def launch_chat_ui(
         set_send_stop_mode(True)
         threading.Thread(
             target=perform_text_request,
-            args=(f"[TEXT] {request_text}", session, request_conv, stop_event, binary_paths),
+            args=(f"[TEXT] {request_text}", session, request_conv, stop_event, extra_parts),
             daemon=True,
         ).start()
 
     def perform_voice_request() -> None:
         nonlocal voice_app
+        recording = False
         request_session = session
         request_conv = current_conv
         orb = get_qt_service() if load_app_config().get("voice_orb_enabled", True) else None
@@ -1838,9 +1873,11 @@ def launch_chat_ui(
             root.after(0, lambda: [status.set(get_text("status_listening", lang)), set_mic_label(get_text("status_listening", lang))])
             if orb is not None:
                 orb.show_state("listening")
+            recording = True
             user_text = voice_app.listen_dynamic(
                 on_level=(orb.set_level if orb is not None else None)
             )
+            recording = False
             if not user_text:
                 def finish_empty():
                     add_message("GD", get_text("voice_no_speech", lang))
@@ -1875,7 +1912,9 @@ def launch_chat_ui(
         except Exception as error:
             if orb is not None:
                 orb.hide()
-            root.after(0, lambda: add_message("GD", get_text("voice_request_failed", lang).format(error=friendly_error(error))))
+            message = (get_text("microphone_failed", lang) if recording else
+                       get_text("voice_request_failed", lang).format(error=friendly_error(error)))
+            root.after(0, lambda: add_message("GD", message))
         finally:
             def restore_ui():
                 status.set(get_text("status_ready", lang))
@@ -2293,6 +2332,8 @@ def launch_chat_ui(
     root.mainloop()
 
 def friendly_error(error: Exception) -> str:
+    if isinstance(error, ChatStreamInterrupted):
+        return "Reply interrupted before completion. Please try again."
     message = str(error).lower()
     if "api key" in message or "unauth" in message or "permission" in message:
         return "check that GEMINI_API_KEY is valid and has Gemini API access."
@@ -2478,7 +2519,7 @@ def main() -> int:
         chat_loop(client, model, personality)
     elif arguments.voice:
         from gd_core.voice import VoiceAssistant
-        voice_app = VoiceAssistant(debug=DEBUG_CONSOLE)
+        voice_app = VoiceAssistant(debug=DEBUG_CONSOLE, device=load_app_config().get("voice_device"))
         voice_app.run_voice_loop(AssistantSession(client, model, personality))
     else:
         def open_gui_safely():

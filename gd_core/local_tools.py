@@ -81,6 +81,8 @@ def _resolve_app(app_name: object) -> tuple[str, str] | None:
     if not isinstance(app_name, str):
         return None
     normalized_name = " ".join(app_name.casefold().split())
+    if normalized_name == "explorer":
+        normalized_name = "file explorer"
     return SAFE_APPS.get(normalized_name)
 
 
@@ -102,11 +104,9 @@ def _format_bytes(num_bytes: float) -> str:
     return f"{value:.1f} TB"
 
 
-import subprocess
-
 def open_app(app_name: str) -> dict[str, str]:
     """Launch an approved Windows app or a custom executable path saved in memory."""
-    if not app_name:
+    if not isinstance(app_name, str) or not app_name.strip():
         return {"status": "FAILURE", "message": "App name cannot be empty."}
 
     clean_name = app_name.strip().lower()
@@ -128,16 +128,9 @@ def open_app(app_name: str) -> dict[str, str]:
                 "message": f"Failed to launch custom path for '{app_name}': {error}",
             }
 
-    # 2. Approved Windows Built-ins
-    APPROVED_APPS = {
-        "notepad": "notepad.exe",
-        "calculator": "calc.exe",
-        "cmd": "cmd.exe",
-        "explorer": "explorer.exe",
-        "paint": "mspaint.exe",
-    }
-
-    executable = APPROVED_APPS.get(clean_name)
+    # Command Prompt remains launch-only. Never add it to taskkill targets.
+    app = _resolve_app(clean_name)
+    executable = "cmd.exe" if clean_name == "cmd" else (app[1] if app else None)
     if not executable:
         return {
             "status": "FAILURE",
@@ -166,6 +159,12 @@ def close_app(app_name: object) -> ToolResult:
 
     display_name, executable = app
     try:
+        if executable == "explorer.exe":
+            # explorer.exe also hosts the desktop and taskbar. Close one folder window only.
+            hwnd = _user32.FindWindowW("CabinetWClass", None)
+            if not hwnd or not _user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+                return {"status": "FAILURE", "message": "No File Explorer window could be closed."}
+            return {"status": "SUCCESS", "message": "Asked one File Explorer window to close."}
         # /IM matches by fixed image name, never a model-provided path.
         # /F forces the close; taskkill exits non-zero if it wasn't running.
         completed = subprocess.run(
@@ -339,7 +338,7 @@ def save_memory(data: dict[str, Any]) -> None:
 
 def remember_info(key: str, value: str) -> dict[str, str]:
     """Store or update a persistent key-value pair in local memory."""
-    if not key or not value:
+    if not isinstance(key, str) or not isinstance(value, str) or not key.strip() or not value.strip():
         return {"status": "FAILURE", "message": "Key and value must both be non-empty strings."}
     memory = load_memory()
     memory[key.strip().lower()] = value.strip()
@@ -349,7 +348,7 @@ def remember_info(key: str, value: str) -> dict[str, str]:
 
 def forget_info(key: str) -> dict[str, str]:
     """Remove a key from local memory."""
-    if not key:
+    if not isinstance(key, str) or not key.strip():
         return {"status": "FAILURE", "message": "Key must be provided."}
     memory = load_memory()
     clean_key = key.strip().lower()
@@ -424,30 +423,16 @@ def click_at(x: int, y: int, button: str = "left", clicks: int = 1) -> dict[str,
     """Clicks the mouse at target coordinates (normalized 0-1000 scale)."""
     screen_w, screen_h = pyautogui.size()
 
-    # Convert 0-1000 normalized scale to real display pixels
-    real_x = int((x / 1000.0) * screen_w)
-    real_y = int((y / 1000.0) * screen_h)
-
-    if not (0 <= real_x <= screen_w and 0 <= real_y <= screen_h):
-        return {
-            "status": "FAILURE",
-            "message": f"Coordinates ({real_x}, {real_y}) are out of screen bounds ({screen_w}x{screen_h}).",
-        }
+    if not (0 <= x <= 1000 and 0 <= y <= 1000) or min(screen_w, screen_h) < 1:
+        return {"status": "FAILURE", "message": "Screen coordinates must be between 0 and 1000."}
+    real_x = min(int(x * screen_w / 1000), screen_w - 1)
+    real_y = min(int(y * screen_h / 1000), screen_h - 1)
 
     try:
         pyautogui.click(x=real_x, y=real_y, clicks=clicks, button=button)
         return {
             "status": "SUCCESS",
             "message": f"Clicked '{button}' at screen position ({real_x}, {real_y}) [Normalized: {x}, {y}].",
-        }
-    except Exception as error:
-        return {"status": "FAILURE", "message": f"Click action failed: {error}"}
-
-    try:
-        pyautogui.click(x=x, y=y, clicks=clicks, button=button)
-        return {
-            "status": "SUCCESS",
-            "message": f"Clicked {button} button {clicks} time(s) at position ({x}, {y}).",
         }
     except Exception as error:
         return {"status": "FAILURE", "message": f"Click action failed: {error}"}
@@ -467,7 +452,7 @@ def type_text(text: str, interval: float = 0.05) -> dict[str, str]:
 
 def press_key(key: str) -> dict[str, str]:
     """Press a single key or key combination (e.g., 'enter', 'tab', 'ctrl+c')."""
-    normalized_key = key.lower().replace(" ", "")
+    normalized_key = "".join(key.lower().split())
     if normalized_key in BLOCKED_HOTKEYS:
         return {
             "status": "FAILURE",
@@ -605,6 +590,7 @@ def read_local_file(file_path: str) -> dict[str, str]:
 
 MAX_TIMER_SECONDS = 24 * 60 * 60
 _active_timers: dict[str, threading.Timer] = {}
+_timer_lock = threading.Lock()
 
 
 def _format_duration(seconds: float) -> str:
@@ -632,36 +618,48 @@ def set_timer(seconds: float, label: str = "") -> ToolResult:
     if not 1 <= duration <= MAX_TIMER_SECONDS:
         return {"status": "FAILURE", "message": "Timers must be between 1 second and 24 hours."}
 
-    name = (label or "Timer").strip()[:80]
+    name = (label or "").strip()[:80] or "Timer"
 
     def ring() -> None:
-        _active_timers.pop(name, None)
+        with _timer_lock:
+            if _active_timers.get(name) is not timer:
+                return
+            del _active_timers[name]
         try:
             for _ in range(3):
                 winsound.Beep(1200, 350)
                 time.sleep(0.15)
+        except Exception:
+            pass
+        try:
             ctypes.windll.user32.MessageBoxW(0, f"'{name}' is done.", "GD Assistant Timer", 0x40)
         except Exception:
             pass
 
     timer = threading.Timer(duration, ring)
     timer.daemon = True
-    timer.start()
-    _active_timers[name] = timer
+    with _timer_lock:
+        previous = _active_timers.get(name)
+        timer.start()
+        _active_timers[name] = timer
+        if previous is not None:
+            previous.cancel()
+    action = "reset" if previous is not None else "set"
     return {
         "status": "SUCCESS",
-        "message": f"Timer '{name}' set for {_format_duration(duration)}. I will alert you when it is done.",
+        "message": f"Timer '{name}' {action} for {_format_duration(duration)}. I will alert you when it is done.",
     }
 
 
 def cancel_timer(label: str) -> ToolResult:
     """Stop a running timer by its label."""
-    name = (label or "").strip()[:80]
-    timer = _active_timers.pop(name, None)
-    if timer is None:
-        running = ", ".join(_active_timers) or "none"
-        return {"status": "FAILURE", "message": f"No running timer named '{name}'. Currently running: {running}."}
-    timer.cancel()
+    name = (label or "").strip()[:80] or "Timer"
+    with _timer_lock:
+        timer = _active_timers.pop(name, None)
+        if timer is None:
+            running = ", ".join(_active_timers) or "none"
+            return {"status": "FAILURE", "message": f"No running timer named '{name}'. Currently running: {running}."}
+        timer.cancel()
     return {"status": "SUCCESS", "message": f"Timer '{name}' cancelled."}
 
 
@@ -734,7 +732,8 @@ def focus_window(title_match: str) -> ToolResult:
     hwnd = found[0]
     if _user32.IsIconic(hwnd):
         _user32.ShowWindow(hwnd, _SW_RESTORE)
-    _user32.SetForegroundWindow(hwnd)
+    if not _user32.SetForegroundWindow(hwnd):
+        return {"status": "FAILURE", "message": "Windows did not bring the selected window to the front."}
     return {"status": "SUCCESS", "message": f"Brought '{_window_title(hwnd)}' to the front."}
 
 
