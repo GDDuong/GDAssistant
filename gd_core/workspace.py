@@ -50,6 +50,13 @@ def _atomic_write(path: Path, data: bytes) -> None:
             pass
 
 
+def _diff(path: str, before: str, after: str) -> str:
+    lines = difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                 fromfile=f"a/{path}", tofile=f"b/{path}")
+    return "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+                   for line in lines)
+
+
 @dataclass
 class ChangeRecord:
     id: str
@@ -67,14 +74,7 @@ class ChangeRecord:
 
     @property
     def diff(self) -> str:
-        return "".join(
-            difflib.unified_diff(
-                self.before_text.splitlines(keepends=True),
-                self.after_text.splitlines(keepends=True),
-                fromfile=f"a/{self.path}",
-                tofile=f"b/{self.path}",
-            )
-        )
+        return _diff(self.path, self.before_text, self.after_text)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -167,15 +167,25 @@ class ChangeTracker:
         if any(item.status in {"rejected", "undone"} for item in group):
             return {"status": "FAILURE", "message": "That change was already undone."}
         for item in group:
+            path = self.root / item.path
+            if path.resolve() != path or not path.is_relative_to(self.root):
+                return {"status": "FAILURE", "message": "Undo path changed or left the workspace."}
             if _hash_bytes(self.current_bytes(item.path)) != item.after_hash:
                 return {
                     "status": "FAILURE",
                     "message": "A file changed outside GD Assistant; undo was refused to avoid losing newer work.",
                 }
         try:
+            # Validate the entire move before removing its destination.
+            originals = {}
+            for item in group:
+                original = Path(item.snapshot).read_bytes() if item.snapshot else None
+                if _hash_bytes(original) != item.before_hash:
+                    return {"status": "FAILURE", "message": "Backup integrity check failed; undo refused."}
+                originals[item.id] = original
             for item in reversed(group):
                 if item.snapshot:
-                    _atomic_write(self.root / item.path, Path(item.snapshot).read_bytes())
+                    _atomic_write(self.root / item.path, originals[item.id])
                 else:
                     (self.root / item.path).unlink(missing_ok=True)
                 item.status = "undone"
@@ -238,7 +248,8 @@ class Workspace:
             raise ValueError("Sensitive files are blocked from model tools.")
         return target
 
-    def is_sensitive(self, path: Path) -> bool:
+    @staticmethod
+    def is_sensitive(path: Path) -> bool:
         name = path.name.lower()
         return (
             name in SENSITIVE_NAMES
@@ -248,6 +259,8 @@ class Workspace:
         )
 
     def is_ignored(self, path: Path) -> bool:
+        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+            return True
         try:
             rel = path.relative_to(self.root)
         except ValueError:
@@ -413,7 +426,34 @@ class Workspace:
         except (OSError, ValueError) as exc:
             return {"status": "FAILURE", "message": str(exc)}
 
-    def _write(self, file_path: str, content: str, operation: str, overwrite: bool) -> dict[str, Any]:
+    @staticmethod
+    def _edited_text(raw_bytes: bytes, target_block: str, replacement_block: str) -> str:
+        raw = raw_bytes.decode("utf-8")
+        normalized = raw.replace("\r\n", "\n")
+        target = target_block.replace("\r\n", "\n")
+        count = normalized.count(target)
+        if not target or count != 1:
+            raise ValueError(f"Target block must match exactly once (matched {count}).")
+        updated = normalized.replace(target, replacement_block.replace("\r\n", "\n"), 1)
+        if "\r\n" in raw:
+            updated = updated.replace("\n", "\r\n")
+        return updated
+
+    def preview_write(self, name: str, args: dict[str, Any]) -> tuple[Path, bytes | None, str]:
+        path = self.safe_path(args["file_path"])
+        before = path.read_bytes() if path.exists() else None
+        if name == "create_file" and before is not None:
+            raise ValueError("File already exists.")
+        if name == "edit_file":
+            if before is None:
+                raise ValueError("File not found.")
+            after = self._edited_text(before, args["target_block"], args["replacement_block"])
+        else:
+            after = args["content"]
+        return path, before, _diff(self.relative(path), (before or b"").decode("utf-8"), after)
+
+    def _write(self, file_path: str, content: str, operation: str, overwrite: bool,
+               expected_sha256: str | None = None) -> dict[str, Any]:
         try:
             path = self.safe_path(file_path)
             if path == self.root or path.is_dir():
@@ -421,10 +461,11 @@ class Workspace:
             before = path.read_bytes() if path.exists() else None
             if before is not None and not overwrite:
                 raise ValueError("File already exists; use write_file or edit_file to change it.")
-            current = path.read_bytes() if path.exists() else None
-            if current != before:
-                raise ValueError("File changed outside GD Assistant; write was refused.")
+            if expected_sha256 and _hash_bytes(before) != expected_sha256:
+                raise ValueError("File changed since it was read; write was refused.")
             after = content.encode("utf-8")
+            if self.safe_path(file_path) != path or (path.read_bytes() if path.exists() else None) != before:
+                raise ValueError("File changed outside GD Assistant; write was refused.")
             _atomic_write(path, after)
             change = self.tracker.record(self.relative(path), before, after, operation)
             return {
@@ -440,28 +481,13 @@ class Workspace:
         return self._write(file_path, content, "Created", overwrite=False)
 
     def write_file(self, file_path: str, content: str, expected_sha256: str | None = None) -> dict[str, Any]:
-        try:
-            path = self.safe_path(file_path)
-            current = path.read_bytes() if path.exists() else None
-            if expected_sha256 and _hash_bytes(current) != expected_sha256:
-                return {"status": "FAILURE", "message": "File changed since it was read; write was refused."}
-        except (OSError, ValueError) as exc:
-            return {"status": "FAILURE", "message": str(exc)}
-        return self._write(file_path, content, "Modified", overwrite=True)
+        return self._write(file_path, content, "Modified", overwrite=True, expected_sha256=expected_sha256)
 
     def edit_file(self, file_path: str, target_block: str, replacement_block: str) -> dict[str, Any]:
         try:
             path = self.safe_path(file_path)
             raw_bytes = path.read_bytes()
-            raw = raw_bytes.decode("utf-8")
-            normalized = raw.replace("\r\n", "\n")
-            target = target_block.replace("\r\n", "\n")
-            count = normalized.count(target)
-            if not target or count != 1:
-                raise ValueError(f"Target block must match exactly once (matched {count}).")
-            updated = normalized.replace(target, replacement_block.replace("\r\n", "\n"), 1)
-            if "\r\n" in raw:
-                updated = updated.replace("\n", "\r\n")
+            updated = self._edited_text(raw_bytes, target_block, replacement_block)
             return self.write_file(file_path, updated, hashlib.sha256(raw_bytes).hexdigest())
         except (OSError, ValueError) as exc:
             return {"status": "FAILURE", "message": str(exc)}

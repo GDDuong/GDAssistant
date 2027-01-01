@@ -19,7 +19,9 @@ import main
 os.environ.pop("GEMINI_API_KEY", None)
 
 CONFIG_KEYS = {
-    "model", "code_model", "share_chat_code_model", "theme", "accent_color", "hotkey",
+    "thinking_effort", "show_context_meter",
+    "model", "code_model", "share_chat_code_model", "theme", "hotkey",
+    "accent_color", "voice_orb_enabled", "window_opacity", "maximize_opaque",
     "hotkey_voice", "hotkey_code", "language", "voice_device",
     "wake_word_enabled", "wake_phrase", "personality", "code_mode",
 }
@@ -34,7 +36,10 @@ def fresh():
 def test_defaults_without_files():
     fresh()
     assert set(main.load_app_config()) == CONFIG_KEYS
-    assert main.load_app_config()["accent_color"] == ""
+    defaults = main.load_app_config()
+    assert defaults["show_context_meter"] is True and defaults["thinking_effort"] == "default"
+    assert defaults["accent_color"] == "" and defaults["voice_orb_enabled"] is True
+    assert defaults["window_opacity"] == 0.93 and defaults["maximize_opaque"] is True
     assert main.get_api_key() == ""
 
 

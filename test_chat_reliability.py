@@ -2,7 +2,6 @@
 import os
 import tempfile
 import threading
-import tkinter as tk
 import unittest
 import zipfile
 from pathlib import Path
@@ -31,6 +30,23 @@ class ToolTests(unittest.TestCase):
         self.models = self.client.models
         self.stop = threading.Event()
         self.session = main.AssistantSession(self.client)
+
+    def test_simple_read_only_questions_skip_network(self):
+        client = MagicMock()
+        session = main.AssistantSession(client)
+        chunks = []
+        answer = session.ask_stream("[TEXT] What time is it?", chunks.append)
+        self.assertEqual(chunks, [answer])
+        self.assertEqual(session.history[-1].parts[0].text, answer)
+        self.assertIn("CPU", session.ask("[VOICE] System stats"))
+        client.models.generate_content_stream.assert_not_called()
+        client.models.generate_content.assert_not_called()
+        with patch.object(main, "send_message_with_tools", return_value="model") as send:
+            self.assertEqual(session.ask("What time is it in Tokyo?"), "model")
+            session.ask_stream("Current time", None, extra_parts=[types.Part(text="file")])
+            session.set_skills(["example"])
+            session.ask("Current time")
+            self.assertEqual(send.call_count, 3)
 
     def test_fallback_after_tool_preamble_keeps_final_text_and_ids(self):
         calls = [types.Part(function_call=types.FunctionCall(name="get_current_time", id=ident),
@@ -165,40 +181,64 @@ class ToolTests(unittest.TestCase):
 
 
 class ChatWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
     def setUp(self):
+        from PySide6.QtCore import Qt
+        from ui_qt.chat_window import ChatWindow
+
         folder = tempfile.TemporaryDirectory(prefix="gd_chat_ui_")
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.store = ConversationStore(self.folder / "history")
         self.client = MagicMock()
-        self.root = tk.Tk()
-        self.root.withdraw()
+        self.root = main.ControllerLoop()
         self.addCleanup(self.root.destroy)
         self.enterContext(patch.object(main, "_active_root", None))
         self.enterContext(patch.object(main, "ConversationStore", return_value=self.store))
         self.enterContext(patch.object(main, "register_hotkey"))
-        self.enterContext(patch.object(tk, "Tk", return_value=self.root))
+        self.enterContext(patch.object(main, "ControllerLoop", return_value=self.root))
         self.enterContext(patch.object(self.root, "mainloop"))
         self.thread = self.enterContext(patch.object(main.threading, "Thread"))
         self.stream = self.client.models.generate_content_stream
         self.stream.return_value = [response(types.Part(text="first answer"))]
-        self.enterContext(patch.object(main, "bring_to_foreground"))
+        self.ui = self.enterContext(patch.object(main, "get_qt_service")).return_value
+        self.window = ChatWindow(main.get_theme("light"), "en", reduced_motion=True)
+        self.window.setAttribute(Qt.WA_DontShowOnScreen)
+        self.addCleanup(self.window.deleteLater)
+        self.ui.open_chat_window.side_effect = lambda data: self.window.apply_op("open", data)
+        self.ui.chat_op.side_effect = lambda op, data=None: self.window.apply_op(op, data) if op != "show" else None
         main.launch_chat_ui(self.client)
         self.root.after = lambda delay, cb: cb()
-        self.sidebar = next(w for w in self.root.winfo_children() if isinstance(w, main.ConversationSidebar))
-        self.frame = next(w for w in self.root.winfo_children() if w.grid_slaves(row=1, column=4))
-        self.entry = self.button(1)
-        self.transcript = next(w for w in self.frame.winfo_children() if w.grid_info().get("row") == 0).winfo_children()
-        self.transcript = next(w for w in self.transcript if isinstance(w, tk.Text))
-
-    def button(self, column):
-        return self.frame.grid_slaves(row=1, column=column)[0]
+        self.event = self.ui.on_chat_event.call_args.args[0]
+        self.window.event.connect(self.event)
 
     def submit(self, text):
-        self.entry.insert(0, text)
-        self.button(2).invoke()
+        self.window.input_box.setPlainText(text)
+        self.window.send_button.click()
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
+
+    def test_effort_and_usage_follow_the_active_chat(self):
+        reply = response(types.Part(text="finished"))
+        reply.usage_metadata = SimpleNamespace(prompt_token_count=5000, candidates_token_count=12)
+        self.stream.return_value = [reply]
+        self.window.model_combo.effortChanged.emit("low")
+        self.assertEqual(main.load_app_config()["thinking_effort"], "low")
+        self.submit("Hello")
+        self.assertEqual(self.stream.call_args.kwargs["config"].thinking_config.thinking_level, "LOW")
+        self.assertIn("5,012", self.window.context_label.toolTip())
+        self.event("sidebar_new", None)
+        self.assertIn("~0", self.window.context_label.toolTip())
+        self.assertEqual(self.window.model_combo.effort, "low")
+        self.event("model_changed", "custom-model")
+        self.assertEqual(main.load_app_config()["thinking_effort"], "default")
+        self.assertTrue(self.window.context_bar.isHidden())
+        self.submit("Hello again")
+        self.assertIsNone(self.stream.call_args.kwargs["config"].thinking_config)
 
     def test_interrupted_reply_is_marked_and_not_saved_as_success(self):
         def chunks():
@@ -210,24 +250,22 @@ class ChatWindowTests(unittest.TestCase):
             self.submit("hello")
         run.assert_not_called()
         self.client.models.generate_content.assert_not_called()
-        visible = self.transcript.get("1.0", "end")
+        visible = self.window.transcript.toPlainText()
         self.assertIn("partial text", visible)
         self.assertIn("interrupted", visible.lower())
         conv, = self.store.list_conversations("chat")
         self.assertEqual([msg["role"] for msg in conv["messages"]], ["user"])
 
     def queue(self, path):
-        with patch("tkinter.filedialog.askopenfilenames", return_value=[str(path)]):
-            self.button(0).invoke()
+        self.event("attach_files", [str(path)])
 
     def test_missing_attachment_keeps_draft_and_does_not_send(self):
         path = self.folder / "missing.pdf"
         self.queue(path)
-        with patch("tkinter.messagebox.showerror") as error:
-            self.entry.insert(0, "draft")
-            self.button(2).invoke()
-            self.assertEqual(self.entry.get(), "draft")
-            self.assertIn(path.name, str(error.call_args))
+        self.window.input_box.setPlainText("draft")
+        self.window.send_button.click()
+        self.assertEqual(self.window.input_box.toPlainText(), "draft")
+        self.assertIn(path.name, str(self.ui.notice.call_args))
         self.stream.assert_not_called()
         self.assertFalse(any(c["messages"] for c in self.store.list_conversations("chat")))
 
@@ -248,7 +286,7 @@ class ChatWindowTests(unittest.TestCase):
         self.assertEqual(parts[1].inline_data.data, pdf.read_bytes())
 
     def test_delayed_microphone_error_restores_ui(self):
-        self.button(4).invoke()
+        self.window.mic_button.click()
         pending = []
         self.root.after = lambda delay, callback: pending.append(callback)
         with patch("gd_core.voice.get_voice_assistant") as get_voice:
@@ -256,17 +294,16 @@ class ChatWindowTests(unittest.TestCase):
             self.thread.call_args.kwargs["target"]()
         for cb in pending:
             cb()
-        visible = self.transcript.get("1.0", "end")
+        visible = self.window.transcript.toPlainText()
         self.assertIn("microphone", visible.lower())
-        self.assertEqual(str(self.entry["state"]), "normal")
+        self.assertTrue(self.window.input_box.isEnabled())
 
     def test_skills_preserve_messages_and_rename(self):
         self.submit("hello")
         conv, = self.store.list_conversations("chat")
         self.store.rename_conversation(conv["id"], "renamed")
-        with patch("ui_tk.skill_dialog.SkillDialog") as dialog:
-            self.button(3).invoke()
-            dialog.call_args.args[4](["user:sample"])
+        self.event("skills_open", None)
+        self.ui.on_skills_changed.call_args.args[0](["user:sample"])
         saved = self.store.load_conversation(conv["id"])
         self.assertEqual(saved["messages"], conv["messages"])
         self.assertEqual(saved["title"], "renamed")
@@ -277,78 +314,86 @@ class ChatWindowTests(unittest.TestCase):
         with patch.object(main, "get_api_key", return_value="dummy"), patch("gd_core.voice.get_input_devices", return_value=[]), \
                 patch.object(main, "_hotkey_registry", previous), \
                 patch.object(main, "update_hotkey", side_effect=lambda action, keys: action != "voice"):
-            menu = next(w for w in self.root.winfo_children() if isinstance(w, tk.Menu)
-                        and w.entrycget(0, "label") == main.get_text("menu_settings", "en"))
-            menu.invoke(0)
-            dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)
-                          and w.title() == main.get_text("settings_title", "en"))
-            with patch("tkinter.messagebox.showwarning") as warning:
-                for frame in dialog.winfo_children():
-                    for button in frame.winfo_children():
-                        if isinstance(button, tk.Button) and button["text"] == main.get_text("btn_save", "en"):
-                            button.invoke()
-                warning.assert_called_once()
+            self.event("settings_open", None)
+            values = self.ui.open_settings.call_args.args[0]
+            self.ui.on_settings_saved.call_args.args[0](dict(values, hotkey_voice="wrong"))
+            self.assertEqual(self.ui.notice.call_args.args[2], "warning")
         self.assertEqual(main.load_app_config()["hotkey_voice"], "ctrl+alt+9")
 
     def test_fallback_is_shown_and_saved_exactly_once(self):
         self.stream.side_effect = [[response(types.Part(text="One"), tool("get_current_time"))], OSError("offline")]
         self.client.models.generate_content.return_value = response(types.Part(text="Final answer"))
         self.submit("hello")
-        visible = self.transcript.get("1.0", "end")
+        visible = self.window.transcript.toPlainText()
         self.assertEqual(visible.count("Final answer"), 1)
         conv, = self.store.list_conversations("chat")
         self.assertEqual(conv["messages"][-1]["content"], "One\n\nFinal answer")
 
     def test_model_keeps_exchange(self):
-        from tkinter import ttk
-
-        def widgets(parent):
-            for child in parent.winfo_children():
-                yield child
-                yield from widgets(child)
-
         self.submit("hello")
-        menu = next(w for w in self.root.winfo_children() if isinstance(w, tk.Menu)
-                    and w.entrycget(0, "label") == main.get_text("menu_settings", "en"))
-        with patch.object(main, "get_api_key", return_value="dummy"), patch("gd_core.voice.get_input_devices", return_value=[]), \
-                patch.object(main, "update_hotkey", return_value=True), \
-                patch("tkinter.messagebox.showinfo"), patch("tkinter.messagebox.showerror") as error:
-            menu.invoke(0)
-            dialog = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)
-                          and w.title() == main.get_text("settings_title", "en"))
-            next(w for w in widgets(dialog) if isinstance(w, ttk.Combobox)).set("new-model")
-            next(w for w in widgets(dialog) if isinstance(w, tk.Button)
-                 and w["text"] == main.get_text("btn_save", "en")).invoke()
-            error.assert_not_called()
+        self.window.model_combo.setCurrentIndex(1)
         self.submit("next")
         request = self.stream.call_args.kwargs
-        self.assertEqual(request["model"], "new-model")
+        self.assertEqual(request["model"], main.COMMON_GEMINI_MODELS[1])
         self.assertEqual([m.parts[0].text for m in request["contents"][:3]],
                          ["[TEXT] hello", "first answer", "[TEXT] next"])
+
+    def test_archived_row_offers_working_restore(self):
+        from ui_qt.menu import PopupMenu
+        self.submit("Archive this")
+        conv, = self.store.list_conversations("chat")
+        self.event("sidebar_status", (conv["id"], "archived"))
+        self.assertFalse(self.store.list_conversations("chat"))
+        self.event("sidebar_archived", True)
+        sidebar = self.window.sidebar
+        item = sidebar.list.item(0)
+        with patch.object(PopupMenu, "popup_at_cursor"):
+            sidebar._show_context_menu(sidebar.list.visualItemRect(item).center())
+        actions = {a.text(): a for a in sidebar._ctx_menu.actions()}
+        restore = main.get_text("ctx_unarchive", "en")
+        self.assertIn(restore, actions)
+        self.assertNotIn(main.get_text("ctx_to_code", "en"), actions)
+        actions[restore].trigger()
+        self.assertEqual(self.store.list_conversations("chat")[0]["id"], conv["id"])
+
+    def test_deleting_chat_removes_private_draft(self):
+        self.submit("Example")
+        conv, = self.store.list_conversations("chat")
+        self.window.input_box.setPlainText("private draft")
+        self.event("sidebar_delete", conv["id"])
+        self.assertEqual(self.window.input_box.toPlainText(), "")
+        self.assertNotIn(conv["id"], self.window._drafts)
+
+    def test_duplicate_send_before_ui_update_is_ignored(self):
+        self.event("send", "first")
+        self.event("send", "second")
+        conv, = self.store.list_conversations("chat")
+        self.assertEqual([m["content"] for m in conv["messages"]], ["first"])
 
     def test_new_chat_drops_queued_file(self):
         path = self.folder / "sample.txt"
         path.write_text("private-sentinel")
-        with patch("tkinter.filedialog.askopenfilenames", return_value=[str(path)]):
-            self.button(0).invoke()
-        self.sidebar.on_new()
+        self.event("attach_files", [str(path)])
+        self.assertEqual(len(self.window._chip_widgets), 1)
+        self.event("sidebar_new", None)
+        self.assertFalse(self.window._chip_widgets)
         self.submit("unrelated")
         self.assertNotIn("private-sentinel", str(self.stream.call_args.kwargs["contents"]))
 
     def test_switch_during_stream_keeps_reply_in_original_chat(self):
         other = self.store.create_conversation("chat", title="other")
-        self.store.append_message(other["id"], "user", "unrelated")
 
         def chunks():
             yield response(types.Part(text="private"))
-            self.sidebar.on_open(other["id"])
+            self.event("sidebar_open", other["id"])
+            self.ui.chat_op.reset_mock()
             yield response(types.Part(text=" answer"))
 
         self.stream.return_value = chunks()
         self.submit("first")
-        visible = self.transcript.get("1.0", "end")
-        self.assertIn("unrelated", visible)
-        self.assertNotIn("private", visible)
+        self.assertFalse(any(c.args[0] in ("stream_finish", "stream_replace") for c in self.ui.chat_op.call_args_list))
+        self.assertNotIn("private", self.window.transcript.toPlainText())
+        self.assertEqual(self.store.load_conversation(other["id"])["messages"], [])
         original = next(c for c in self.store.list_conversations("chat") if c["id"] != other["id"])
         self.assertEqual(original["messages"][-1]["content"], "private answer")
 
@@ -357,9 +402,8 @@ class ChatWindowTests(unittest.TestCase):
         conv_id = self.store.create_conversation("chat", title="other")["id"]
         path = self.folder / "queued.txt"
         path.write_text("private-sentinel")
-        with patch("tkinter.filedialog.askopenfilenames", return_value=[str(path)]):
-            self.button(0).invoke()
-        self.sidebar.on_open(conv_id)
+        self.event("attach_files", [str(path)])
+        self.event("sidebar_open", conv_id)
         self.submit("second")
         self.assertNotIn("private-sentinel", str(self.stream.call_args.kwargs["contents"]))
 
@@ -371,12 +415,12 @@ class ChatWindowTests(unittest.TestCase):
         def chunks():
             yield response(types.Part(text="late"))
             for conv_id in [other["id"], original["id"]]:
-                self.sidebar.on_open(conv_id)
+                self.event("sidebar_open", conv_id)
             yield response(types.Part(text=" reply"))
 
         self.stream.return_value = chunks()
         self.submit("second")
-        self.assertEqual(self.transcript.get("1.0", "end").count("late reply"), 1)
+        self.assertEqual(self.window.transcript.toPlainText().count("late reply"), 1)
         self.stream.return_value = [response(types.Part(text="ok"))]
         self.submit("third")
         sent = self.stream.call_args.kwargs["contents"]
@@ -385,7 +429,7 @@ class ChatWindowTests(unittest.TestCase):
     def test_stop_button_during_stream_cancels_tool(self):
         def chunks():
             yield response(tool("get_current_time"))
-            self.button(2).invoke()
+            self.window.send_button.click()
 
         self.stream.return_value = chunks()
         with patch.object(main, "execute_tool_call") as run:

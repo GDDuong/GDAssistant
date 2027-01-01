@@ -4,6 +4,10 @@ All notable changes to GD Assistant are documented here.
 
 ## Unreleased
 
+### Changes
+
+- Qt is now the default desktop when running from `main`. The application matches v0.7.1-BETA. The older beta installer recipes remain available for reference.
+
 <!-- Release checklist for every version
 Compare the full diff with the previous release on the same channel and review the QA results.
 Document every feature addition, behavior change and bug fix, including performance,
@@ -58,6 +62,67 @@ Development remains paused. The desktop and CLI warnings remain in place. Use a 
 Development remains paused. The desktop and CLI warnings remain in place. Use a disposable project copy.
 
 **Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6.2-BETA...v0.7-BETA
+
+---
+
+## v0.6.1-ALPHA
+
+### Qt interface preview
+
+- **Attachments** — if a file becomes unreadable, Chat keeps your draft and tells you which file to check. PDFs are sent as documents, and Excel cells with mixed formatting keep their text in the right columns.
+- **Chat replies** — interrupted answers are marked as incomplete. If Chat switches to a fallback after using a tool, you still get the final answer. Gemini can match parallel tool results to the right calls.
+- **Voice** — Chat uses your saved microphone even after Whisper loads in the background. Microphone errors are visible, speech falls back to Windows playback when needed, and short wake words no longer trigger inside longer words.
+- **Shortcuts and timers** — a failed shortcut change keeps your working shortcut. Reusing a timer name replaces the earlier alarm, and the reminder still appears if the beep fails.
+- **Desktop actions** — Chat recognizes more app names, reports when it can’t focus a window, and keeps clicks at the screen edge inside the display. Blank memory entries are rejected.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI warn you when you enter Code Mode. Only use a disposable copy of your project. A missing workspace can redirect edits to another folder, and `/continue` can resume another chat’s task and permissions.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6-ALPHA...v0.6.1-ALPHA
+
+---
+
+## v0.6-ALPHA
+
+### Qt interface preview
+
+- **Chat history** — change Skills without losing messages or a renamed chat. Switching models from the picker or Settings keeps the current conversation.
+- **Stop** — stop a Chat reply before a pending tool runs, even if its confirmation dialog is open. Stop also cancels the next tool or fallback request. It can’t undo actions that already ran.
+- **Memory** — Chat picks up saved and forgotten details on the next request, including follow-ups in the same turn. Forgetting a detail leaves your previous messages intact.
+- **Separate conversations** — switch chats while a reply streams and it stays with the original conversation. Starting or opening a different chat clears queued attachments.
+
+### Code Mode (WIP)
+
+Development is paused while we focus on Chat. The desktop app and Code CLI now warn you when you enter Code Mode. Only use a disposable copy of your project. A missing workspace can redirect edits to another folder, and `/continue` can resume another chat’s task and permissions.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.5.1.3-ALPHA...v0.6-ALPHA
+
+---
+
+## v0.5.1.3-ALPHA
+
+> **ALPHA preview — use disposable projects and back up your chat history first.** Code Mode can act in the wrong folder if a saved project is missing. In projects with multiple chats, `/continue` can resume a different chat with different permissions. Changing Skills in Chat can erase recent saved messages.
+
+### Qt interface preview
+
+- **Code Mode in Qt** — keep chats grouped under each project and use the right sidebar for activity, files, changes, plans and terminal output.
+- **A new Home screen** — start a conversation without adding an empty chat to your history. The input box grows as you type, and replies have updated Markdown formatting.
+- **Appearance and window controls** — try OLED Dark, choose an accent color and use Windows snap layouts. The app reads your Windows animation preference at startup.
+
+### Code Mode & fixes
+
+- **Multi-step Gemini requests** — Code Mode keeps signed response parts in order across tool calls and checkpoints, so Gemini can list a project, read related files and explain how they work together.
+- **Supervised edits** — open Details in the approval prompt to see the proposed text diff before allowing a change.
+- **Windows startup** — the standalone EXE includes the Tkinter and Tcl/Tk libraries needed to start the Qt interface.
+
+### Known issues in this preview
+
+- Save editor changes before switching files or chats. The Changes panel can lose its selection, making Accept and Reject fail. Backup or undo failures can leave files changed or missing.
+- Deny pending command prompts directly. Stop may miss a command still awaiting approval, and the terminal can show a finished command as running.
+- In Chat, Stop can still allow a pending tool to run. Start a fresh chat after changing saved memory. An active conversation can keep sending a forgotten value to the model.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.5.1.2-ALPHA...v0.5.1.3-ALPHA
 
 ---
 
@@ -122,6 +187,26 @@ Development is paused while we focus on Chat. The desktop app and Code CLI now w
 
 - **Settings, reorganized** — options are now grouped into Technical, Shortcuts, Voice, Appearance, and Personality pages; new global hotkeys summon Voice Mode (`ctrl+alt+v`) and Code Mode (`ctrl+alt+c`), every hotkey applies the moment you save, and the summoning sentence stays locked until wake word is enabled.
 - **Attachment chips** — files you queue with **+** now show as individual pills above the input, so you can pick several files at once and drop any one of them without clearing the whole list.
+
+---
+
+## v0.5.1.2-ALPHA
+
+### Qt interface preview
+
+- **Chat window rebuilt in Qt** — the glass frameless chat window now runs entirely on the new interface: sidebar with your chat history (new chat, rename, status, delete, archived view), formatted markdown replies, attachment chips, live streaming with a Stop button, and drag-and-drop files.
+- **Settings in Qt** — the settings dialog is now a Qt window with a category rail (Technical, Shortcuts, Voice, Appearance, Personality), matching the chat window's look, plus a new opacity slider for the glass.
+- **Menus in Qt** — the tray menu is now Qt-native with smooth entrance animations and reliable File/Mode tab clicks.
+- **First-boot wizard in Qt** — new users go through setup in the new interface (no glass, fully opaque), including the opacity slider.
+- **Window polish** — maximize/restore button (corners snap square and opaque when maximized), taskbar click minimizes again, sidebar collapse no longer drifts, and animation timing now follows your monitor's refresh rate for smoother motion.
+
+### Also in this build (merged from v0.5.2–v0.5.3)
+
+- Reorganized settings pages, global hotkeys for Voice (`ctrl+alt+v`) and Code (`ctrl+alt+c`) modes.
+- 13 new local tools: timers, window control, text files, web search read-aloud, clipboard, music and volume control, battery check.
+- **Voice orb popup** — the floating glass orb from v0.5.1.1 stays: rainbow pulse while listening, orbiting dots while thinking, answer pill you can click to open in the app. Toggle in Settings.
+- `--console` launch flag renamed to `--debug`.
+- This is an ALPHA preview of the Qt interface — expect rough edges and changes.
 
 ---
 

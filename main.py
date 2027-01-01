@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import ctypes
 import json
 import os
@@ -16,14 +17,13 @@ import glob
 import tempfile
 import time
 
+from gd_core.chat_models import thinking_config, valid_effort
 from gd_core.attachments import display_summary, prepare_chat_message
 from gd_core.conversations import ConversationStore
 from gd_core.skills import SkillManager
 from gd_core.translations import get_text
-from ui_tk.attach_strip import AttachStrip
-from ui_tk.mdrender import configure_tags, insert_markdown, insert_mentions, strip_markdown
-from ui_tk.sidebar import ConversationSidebar
-from ui_tk.themes import ACCENT_PRESETS, get_theme, is_hex_color
+from ui_tk.mdrender import strip_markdown
+from ui_tk.themes import get_theme, is_hex_color
 from ui_tk.tray import TrayDaemon
 
 from gd_core.local_tools import (
@@ -61,9 +61,9 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.6.2-BETA"
+APP_VERSION = "v0.7.1-BETA"
 _active_root = None
-_active_hwnd = None
+_ui_mode = "chat"
 _mutex_handle = None
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -384,7 +384,13 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
 
 def _confirm_chat_action(prompt: str, stop_event: threading.Event | None) -> bool:
     # The user can press Stop while the confirmation dialog is open.
-    return confirm_action(prompt) and not (stop_event and stop_event.is_set())
+    if stop_event and stop_event.is_set():
+        return False
+    if _active_root is not None:
+        allowed = _qt_service is not None and _qt_service.request_chat_permission(prompt, stop_event)
+    else:
+        allowed = confirm_action(prompt)
+    return allowed and not (stop_event and stop_event.is_set())
 
 
 def _press_chat_key(args: dict[str, Any], stop_event: threading.Event | None = None) -> dict[str, str]:
@@ -489,6 +495,8 @@ def load_app_config() -> dict[str, Any]:
     config = {
         "model": DEFAULT_MODEL,
         "code_model": DEFAULT_CODE_MODEL,
+        "show_context_meter": True,
+        "thinking_effort": "default",
         "share_chat_code_model": True,
         "theme": DEFAULT_THEME,
         "accent_color": "",
@@ -499,6 +507,10 @@ def load_app_config() -> dict[str, Any]:
         "voice_device": None,
         "wake_word_enabled": False,
         "wake_phrase": DEFAULT_WAKE_PHRASE,
+        "voice_orb_enabled": True,
+        # 0.93 ≈ the shipped glass look (alpha ~237); 1.0 = fully opaque.
+        "window_opacity": 0.93,
+        "maximize_opaque": True,
         "personality": DEFAULT_PERSONALITY
     }
     config.update(_read_json_dict(CONFIG_PATH))
@@ -510,6 +522,118 @@ def save_app_config(config_data: dict[str, Any]) -> None:
     current.update(config_data)
     CONFIG_PATH.write_text(json.dumps(current, indent=4), encoding="utf-8")
 
+
+_qt_service = None
+_qt_lock = threading.Lock()
+_orb_expanded = False
+
+
+def _orb_raise_main_window() -> None:
+    """Clicking a truncated answer pill expands into the chat window."""
+    service = get_qt_service()
+    if service is None:
+        return
+    if not service.chat_raise():
+        service.chat_op("show")
+
+
+def wire_orb_expand(orb) -> None:
+    """Connect the pill's expandRequested exactly once (per voice turn)."""
+    global _orb_expanded
+    if orb is None or _orb_expanded:
+        return
+    _orb_expanded = True
+    try:
+        orb.on_expand(_orb_raise_main_window)
+    except Exception:
+        pass
+
+
+class ControllerLoop:
+    """Serialize controller callbacks on the launcher thread, separate from Qt.
+
+    Worker threads post immediately. Only the controller schedules delayed
+    stream renders. No hidden window or second GUI toolkit is needed.
+    """
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+
+    def after(self, delay_ms, callback):
+        if delay_ms:
+            return self.loop.call_later(delay_ms / 1000, callback)
+        return self.loop.call_soon_threadsafe(callback)
+
+    def mainloop(self):
+        try:
+            self.loop.run_forever()
+        finally:
+            self.loop.close()
+
+    def destroy(self):
+        if self.loop.is_running():
+            self.loop.call_soon_threadsafe(self.loop.stop)
+        else:
+            self.loop.close()
+
+
+MenuItems = list[tuple[str, Callable | None] | None]
+
+
+def menu_descriptors(menu: MenuItems) -> list[dict[str, Any]]:
+    """Only plain display data crosses to the Qt popup."""
+    return [
+        {"separator": True} if item is None else {"label": item[0], "enabled": item[1] is not None}
+        for item in menu
+    ]
+
+
+def invoke_menu_item(menu: MenuItems, index: int) -> None:
+    if 0 <= index < len(menu):
+        item = menu[index]
+        if item is not None and item[1] is not None:
+            item[1]()
+
+
+def _system_reduced_motion() -> bool:
+    """Report whether the user disabled Windows animations (accessibility).
+
+    Honors the classic "Show animations in Windows" (SPI_GETANIMATION) and the
+    Windows 11 "Animation effects" toggle (SPI_GETCLIENTAREAANIMATION). Any
+    failure falls back to False, preserving the prior animated behaviour.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        class _ANIMATIONINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("iMinAnimate", ctypes.c_int)]
+
+        info = _ANIMATIONINFO()
+        info.cbSize = ctypes.sizeof(info)
+        client = ctypes.c_int(1)
+        user32 = ctypes.windll.user32
+        animations_off = bool(user32.SystemParametersInfoW(0x0048, 0, ctypes.byref(info), 0)) and info.iMinAnimate == 0
+        client_area_off = bool(user32.SystemParametersInfoW(0x1012, 0, ctypes.byref(client), 0)) and client.value == 0
+        return animations_off or client_area_off
+    except Exception:
+        return False
+
+
+def get_qt_service(debug_flag: bool = False):
+    """Start the shared desktop service on demand."""
+    global _qt_service
+    with _qt_lock:
+        if _qt_service is None:
+            try:
+                from ui_qt.service import QtUiService
+
+                _qt_service = QtUiService(reduced_motion=_system_reduced_motion())
+                log_debug(
+                    f"[QT] motion tick {_qt_service.motion_tick_ms} ms (refresh-matched)"
+                )
+            except Exception as error:
+                log_debug(f"[QT] unavailable: {error}")
+                return None
+        return _qt_service
 
 _hotkey_registry: dict[str, dict[str, Any]] = {}
 
@@ -730,7 +854,7 @@ def run_setup_wizard_theme(lang: str) -> str | None:
     import tkinter as tk
     result = {"theme": DEFAULT_THEME, "success": False}
 
-    root, colors = open_wizard_window(get_text("wizard_prefs_title", lang), "400x200", "light")
+    root, colors = open_wizard_window(get_text("wizard_prefs_title", lang), "400x240", "light")
 
     label_options = {"bg": colors["background"], "fg": colors["foreground"]}
     tk.Label(root, text=get_text("wizard_prefs_heading", lang), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
@@ -746,6 +870,7 @@ def run_setup_wizard_theme(lang: str) -> str | None:
     light_btn.pack(pady=5)
     light_btn.focus_set()
     tk.Button(root, text=get_text("appearance_dark", lang), command=lambda: on_select("dark"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
+    tk.Button(root, text=get_text("appearance_oled", lang), command=lambda: on_select("oled"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
 
     root.bind("<Return>", lambda _event: on_select("light"))
     root.mainloop()
@@ -902,6 +1027,7 @@ def send_message_with_tools(
     history: list[Any],
     on_text: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
+    on_usage: Callable[[int], None] | None = None,
 ) -> str:
     from google.genai import types
 
@@ -930,6 +1056,10 @@ def send_message_with_tools(
             return [], True
 
         def collect(chunk):
+            usage = getattr(chunk, "usage_metadata", None)
+            prompt = getattr(usage, "prompt_token_count", None)
+            if on_usage and prompt is not None:
+                on_usage(prompt + (getattr(usage, "candidates_token_count", None) or 0))
             for part in _response_parts(chunk):
                 parts.append(part)
                 text = getattr(part, "text", None)
@@ -956,7 +1086,9 @@ def send_message_with_tools(
 
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
         log_debug(f"[GEMINI API] Sending prompt turn to model ({model}) [Round {round_num}]...")
+        started = time.perf_counter()
         parts, interrupted = stream_round()
+        log_debug(f"[TIMING] Model round {round_num}: {time.perf_counter() - started:.3f}s")
         function_calls = [
             part.function_call for part in parts if getattr(part, "function_call", None) is not None
         ]
@@ -992,7 +1124,9 @@ def send_message_with_tools(
             if stopped():
                 return "".join(streamed_pieces)
             arguments = dict(tool_call.args or {})
+            started = time.perf_counter()
             result = execute_tool_call(tool_call.name, arguments, stop_event)
+            log_debug(f"[TIMING] Tool {tool_call.name}: {time.perf_counter() - started:.3f}s")
             if stopped():
                 return "".join(streamed_pieces)
             result_parts.append(
@@ -1033,6 +1167,8 @@ class AssistantSession:
         self.client = client
         self.model = model
         self.types = types
+        self.effort = "default"
+        self.context_tokens = None
         self.skill_manager = SkillManager()
         self.skills = list(skills or [])
         self.base_system_instruction = get_system_instruction(personality)
@@ -1060,7 +1196,7 @@ class AssistantSession:
 
     def _mention_block(self, message: str) -> str:
         mentioned = [skill_id for skill_id in self.skill_manager.mentions(message) if skill_id not in self.skills]
-        return self.skill_manager.render_active(mentioned)
+        return self.skill_manager.render_active(mentioned) if mentioned else ""
 
     def ask(self, message: str) -> str:
         return self.ask_stream(message, None)
@@ -1072,13 +1208,40 @@ class AssistantSession:
         stop_event: threading.Event | None = None,
         extra_parts: list[Any] | None = None,
     ) -> str:
+        model = self.model
+        self.context_tokens = None
         parts = [self.types.Part(text=message), *(extra_parts or [])]
         self.history.append(self.types.Content(role="user", parts=parts))
+        # Only exact, read-only requests can skip both network trips.
+        query = message.removeprefix("[TEXT] ").removeprefix("[VOICE] ").strip().casefold().rstrip("?.!")
+        quick = {
+            "what time is it": "get_current_time", "current time": "get_current_time",
+            "what's the time": "get_current_time", "what is the current time": "get_current_time",
+            "system stats": "get_system_stats", "show system stats": "get_system_stats",
+        }.get(query)
+        if quick and not extra_parts and not self.skills and self.base_system_instruction == get_system_instruction(""):
+            if stop_event and stop_event.is_set():
+                return ""
+            result = execute_tool_call(quick, {}, stop_event)
+            if stop_event and stop_event.is_set():
+                return ""
+            answer = result["message"]
+            self.history.append(self.types.Content(role="model", parts=[self.types.Part(text=answer)]))
+            if on_text:
+                on_text(answer)
+            return answer
         turn_config = self.config.model_copy(update={
             "system_instruction": self.config.system_instruction + self._mention_block(message),
         })
+        turn_config.thinking_config = thinking_config(model, self.effort)
+
+        def usage(tokens):
+            if self.model == model:
+                self.context_tokens = tokens
+
         return send_message_with_tools(
-            self.client, self.model, turn_config, self.history, on_text=on_text, stop_event=stop_event,
+            self.client, model, turn_config, self.history, on_text=on_text, stop_event=stop_event,
+            on_usage=usage,
         )
 
 def chat_loop(client: Any, model: str, personality: str = "") -> None:
@@ -1099,30 +1262,18 @@ def chat_loop(client: Any, model: str, personality: str = "") -> None:
         except Exception as error:
             print(f"GD: Request failed ({type(error).__name__}): {friendly_error(error)}", file=sys.stderr)
 
-def bring_to_foreground(hwnd: int) -> None:
-    if sys.platform != "win32":
-        return
+def startup_notice(text: str) -> None:
+    """Show a blocking warning before the desktop service is running."""
     try:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
-        user32.ShowWindow(hwnd, 9)
-        user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0043)
-        user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0043)
-
-        foreground_hwnd = user32.GetForegroundWindow()
-        if foreground_hwnd == hwnd: return
-
-        current_thread_id = kernel32.GetCurrentThreadId()
-        foreground_thread_id = user32.GetWindowThreadProcessId(foreground_hwnd, None)
-        if foreground_thread_id and foreground_thread_id != current_thread_id:
-            user32.AttachThreadInput(current_thread_id, foreground_thread_id, True)
-            user32.SetForegroundWindow(hwnd)
-            user32.AttachThreadInput(current_thread_id, foreground_thread_id, False)
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        app = QApplication.instance() or QApplication([])
+        QMessageBox.warning(None, APP_NAME, text)
+    except ImportError:
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x30)
         else:
-            user32.SetForegroundWindow(hwnd)
-        user32.BringWindowToTop(hwnd)
-    except Exception as e:
-        log_debug(f"[FOCUS ERROR] {e}")
+            print(text, file=sys.stderr)
+
 
 def launch_chat_ui(
     client: Any,
@@ -1130,15 +1281,32 @@ def launch_chat_ui(
     lang: str = "en",
     personality: str = "",
     theme: str = DEFAULT_THEME,
+    start_mode: str = "chat",
+    start_dir: str | None = None,
 ) -> None:
-    global _active_root, _active_hwnd
-    try:
-        import tkinter as tk
-        from tkinter import scrolledtext, messagebox, ttk, filedialog
-    except ImportError as error:
-        raise RuntimeError("Tkinter is required.") from error
+    global _active_root, _ui_mode
+    service = get_qt_service()
+    if service is None:
+        startup_notice(get_text("qt_required_msg", lang))
+        return
 
     session = AssistantSession(client, model, personality)
+    prefs = load_app_config()
+    effort = valid_effort(model, prefs.get("thinking_effort"))
+    show_context = bool(prefs.get("show_context_meter", True))
+
+    def refresh_context():
+        session.effort = effort
+        tokens = session.context_tokens
+        estimated = tokens is None
+        if estimated and show_context:
+            tokens = sum((len(part.text or "") + 3) // 4
+                         for turn in session.history for part in turn.parts or [])
+        service.chat_op("context", {
+            "visible": show_context, "tokens": tokens or 0, "estimated": estimated,
+            "model": model, "effort": effort,
+        })
+
     voice_app: Any = None
     colors = get_theme(theme, load_app_config().get("accent_color"))
 
@@ -1158,520 +1326,258 @@ def launch_chat_ui(
     # worker imports Faster-Whisper and warms its local model in the background.
     threading.Thread(target=warm_voice_model, daemon=True, name="gd-voice-preload").start()
 
-    root = tk.Tk()
+    root = ControllerLoop()
     _active_root = root
-    root.title(f"{APP_NAME} {APP_VERSION}")
-    root.minsize(680, 500)
-    root.configure(padx=14, pady=14, bg=colors["background"])
+    _ui_mode = "chat"
 
-    # Windows draws a native ``root.config(menu=...)`` bar using the system
-    # colors, which is why it stayed white in Dark mode. Use an in-window
-    # bar instead, while retaining normal File/Mode dropdown behavior.
-    file_menu = tk.Menu(root, tearoff=0)
-    mode_menu = tk.Menu(root, tearoff=0)
+    hotkey_specs = (
+        ("open", "hotkey_label", DEFAULT_HOTKEY),
+        ("voice", "hotkey_voice_label", DEFAULT_VOICE_HOTKEY),
+        ("code", "hotkey_code_label", DEFAULT_CODE_HOTKEY),
+    )
 
-    def apply_ttk_theme(palette: dict[str, str]) -> None:
-        apply_combobox_style(root, palette)
-
-    def apply_menu_theme(palette: dict[str, str]) -> None:
-        """Keep the File/Mode bar and dropdown menus on the chosen palette."""
-        for menu in (file_menu, mode_menu):
-            menu.configure(
-                bg=palette["panel"],
-                fg=palette["foreground"],
-                activebackground=palette["accent"],
-                activeforeground="#ffffff",
-                disabledforeground=palette["muted"],
-                bd=0,
-            )
-
-    apply_ttk_theme(colors)
-    apply_menu_theme(colors)
-
-    def open_settings_dialog():
-        settings_win = tk.Toplevel(root)
-        settings_win.title(get_text("settings_title", lang))
-        settings_win.resizable(False, False)
-        settings_win.geometry("720x620")
-        settings_win.configure(bg=colors["background"])
-        settings_win.transient(root)
-        settings_win.grab_set()
-
-        label_options = {"bg": colors["background"], "fg": colors["foreground"]}
-        entry_options = {
-            "bg": colors["input"],
-            "fg": colors["foreground"],
-            "insertbackground": colors["foreground"],
-            "highlightbackground": colors["border"],
-            "highlightcolor": colors["accent"],
-            "disabledbackground": colors["input"],
-            "disabledforeground": colors["muted"],
-        }
-        check_options = {
-            "bg": colors["background"],
-            "fg": colors["foreground"],
-            "activebackground": colors["background"],
-            "activeforeground": colors["foreground"],
-            "selectcolor": colors["input"],
-            "justify": tk.LEFT,
-            "wraplength": 400,
-        }
-        radio_options = {
-            "bg": colors["background"],
-            "fg": colors["foreground"],
-            "activebackground": colors["background"],
-            "activeforeground": colors["foreground"],
-            "selectcolor": colors["input"],
-        }
-        apply_ttk_theme(colors)
-
-        current_key = get_api_key()
-        app_cfg = load_app_config()
-
-        # Categories live on the left rail; every page is built once and
-        # swapped in place, so the window keeps a stable size while switching.
-        body = tk.Frame(settings_win, bg=colors["background"])
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=(16, 6))
-
-        rail = tk.Frame(body, bg=colors["panel"], width=168, padx=8, pady=10)
-        rail.pack(side=tk.LEFT, fill=tk.Y)
-        rail.pack_propagate(False)
-
-        tk.Label(
-            rail,
-            text=get_text("menu_settings", lang),
-            font=("Arial", 16, "bold"),
-            bg=colors["panel"],
-            fg=colors["foreground"],
-            anchor="w",
-            padx=12,
-        ).pack(fill=tk.X, pady=(2, 12))
-
-        content = tk.Frame(body, bg=colors["background"])
-        content.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(16, 0))
-
-        categories = (
-            ("technical", get_text("settings_tab_technical", lang)),
-            ("shortcuts", get_text("settings_tab_shortcuts", lang)),
-            ("voice", get_text("settings_tab_voice", lang)),
-            ("appearance", get_text("settings_tab_appearance", lang)),
-            ("personality", get_text("settings_tab_personality", lang)),
-            ("code", get_text("settings_tab_code", lang)),
+    def apply_settings(values: dict[str, Any]) -> list[str]:
+        """Apply the Qt settings payload.
+        Returns the hotkey actions whose registration failed."""
+        nonlocal model, code_controller, theme, personality, effort, show_context
+        new_hotkeys: dict[str, str] = {}
+        for action, _label_key, default_value in hotkey_specs:
+            key = "hotkey" if action == "open" else f"hotkey_{action}"
+            new_hotkeys[action] = str(values.get(key) or "").strip() or default_value
+        failed_actions = [
+            action for action, keys in new_hotkeys.items()
+            if not update_hotkey(action, keys)
+        ]
+        for action, _, default in hotkey_specs:
+            if action in failed_actions:
+                new_hotkeys[action] = _hotkey_registry.get(action, {}).get("keys") or default
+        log_debug(
+            "[SETTINGS] Saved. Hotkeys: "
+            + ", ".join(f"{action}={keys}" for action, keys in new_hotkeys.items())
         )
-        pages: dict[str, tk.Frame] = {name: tk.Frame(content, bg=colors["background"]) for name, _ in categories}
-        rail_items: dict[str, tk.Label] = {}
-
-        def show_category(name: str) -> None:
-            for page in pages.values():
-                page.pack_forget()
-            pages[name].pack(fill=tk.BOTH, expand=True)
-            for item_name, item in rail_items.items():
-                selected = item_name == name
-                item.configure(
-                    bg=colors["accent"] if selected else colors["panel"],
-                    fg="#ffffff" if selected else colors["foreground"],
-                )
-
-        for name, title in categories:
-            item = tk.Label(
-                rail,
-                text=title,
-                font=("Arial", 10, "bold"),
-                bg=colors["panel"],
-                fg=colors["foreground"],
-                anchor="w",
-                padx=12,
-                pady=7,
-            )
-            item.pack(fill=tk.X, pady=1)
-            item.bind("<Button-1>", lambda _event, key=name: show_category(key))
-            rail_items[name] = item
-
-        def section_label(parent: tk.Frame, text: str) -> None:
-            tk.Label(parent, text=text, font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-
-        # --- Technical ---------------------------------------------------
-        technical = pages["technical"]
-        section_label(technical, get_text("api_key_label", lang))
-        key_entry = tk.Entry(technical, width=50, show="*", **entry_options)
-        key_entry.insert(0, current_key)
-        key_entry.pack(anchor="w", pady=(3, 12))
-
-        section_label(technical, get_text("chat_model_label", lang))
-        model_entry = ttk.Combobox(
-            technical,
-            width=47,
-            values=COMMON_GEMINI_MODELS,
-            state="normal",
-            style="GDAssistant.TCombobox",
+        if failed_actions:
+            log_debug(f"[SETTINGS] Hotkey registration failed for: {', '.join(failed_actions)}")
+        save_api_key(str(values.get("api_key") or "").strip())
+        new_chat_model = str(values.get("model") or "").strip() or DEFAULT_MODEL
+        effort = valid_effort(new_chat_model, values.get("thinking_effort"))
+        show_context = bool(values.get("show_context_meter", True))
+        new_personality = str(values.get("personality") or "").strip()
+        new_voice_device = values.get("voice_device")
+        new_opacity = max(0.4, min(1.0, float(values.get("window_opacity", 0.93) or 0.93)))
+        new_maximize_opaque = bool(values.get("maximize_opaque", True))
+        accent_color = str(values.get("accent_color") or "").strip()
+        save_app_config({
+            "model": new_chat_model,
+            "thinking_effort": effort,
+            "show_context_meter": show_context,
+            "code_model": str(values.get("code_model") or "").strip() or DEFAULT_CODE_MODEL,
+            "share_chat_code_model": bool(values.get("share_chat_code_model", True)),
+            "theme": values.get("theme") or DEFAULT_THEME,
+            "accent_color": accent_color,
+            "code_mode": values.get("code_mode") or {},
+            "hotkey": new_hotkeys["open"],
+            "hotkey_voice": new_hotkeys["voice"],
+            "hotkey_code": new_hotkeys["code"],
+            "voice_device": new_voice_device,
+            "wake_word_enabled": bool(values.get("wake_word_enabled", False)),
+            "wake_phrase": str(values.get("wake_phrase") or "").strip() or DEFAULT_WAKE_PHRASE,
+            "voice_orb_enabled": bool(values.get("voice_orb_enabled", True)),
+            "window_opacity": new_opacity,
+            "maximize_opaque": new_maximize_opaque,
+            "personality": new_personality,
+            "language": values.get("language") or "en",
+        })
+        service.chat_op(
+            "opacity",
+            {"value": new_opacity, "maximize_opaque": new_maximize_opaque},
         )
-        model_entry.set(app_cfg.get("model", DEFAULT_MODEL))
-        model_entry.pack(anchor="w", pady=(3, 12))
-
-        share_models_var = tk.BooleanVar(value=app_cfg.get("share_chat_code_model", True))
-        code_model_var = tk.StringVar(value=app_cfg.get("code_model", DEFAULT_CODE_MODEL))
-        share_models_check = tk.Checkbutton(
-            technical,
-            text=get_text("share_models_label", lang),
-            variable=share_models_var,
-            **check_options,
+        log_debug(
+            f"[SETTINGS] Window opacity {new_opacity} "
+            f"(opaque when maximized: {new_maximize_opaque})"
         )
-        share_models_check.pack(anchor="w", pady=(0, 8))
+        from gd_core.voice import set_voice_input_device
 
-        section_label(technical, get_text("code_model_label", lang))
-        code_model_entry = ttk.Combobox(
-            technical,
-            width=47,
-            textvariable=code_model_var,
-            values=COMMON_GEMINI_MODELS,
-            state="normal",
-            style="GDAssistant.TCombobox",
+        set_voice_input_device(new_voice_device)
+        apply_wake_settings()
+        # Apply the selected chat model now; a Code panel is rebuilt using
+        # the current share/separate-code-model choice on its next display.
+        if model != new_chat_model:
+            session.context_tokens = None
+        model = new_chat_model
+        personality = new_personality
+        session.update_settings(model, personality)
+        refresh_context()
+        service.chat_op("models", {
+            "models": list(COMMON_GEMINI_MODELS),
+            "model": model,
+        })
+        theme = values.get("theme") or DEFAULT_THEME
+        apply_chat_theme(theme, accent_color)
+        code_was_visible = _ui_mode == "code" and code_controller is not None
+        code_conversation_id = (
+            str(code_controller.conv["id"])
+            if code_was_visible and code_controller.conv is not None
+            else None
         )
-        code_model_entry.pack(anchor="w", pady=(3, 12))
+        if code_controller is not None:
+            code_controller.shutdown()
+            code_controller = None
+        service.code_op("opacity", {"value": new_opacity, "maximize_opaque": new_maximize_opaque})
+        service.code_op("models", {
+            "models": list(COMMON_GEMINI_MODELS),
+            "model": get_code_model(load_app_config(), new_chat_model),
+        })
+        if code_was_visible:
+            switch_to_code(code_conversation_id)
+        return failed_actions
 
-        def update_code_model_state() -> None:
-            code_model_entry.configure(state=tk.DISABLED if share_models_var.get() else tk.NORMAL)
-
-        share_models_check.configure(command=update_code_model_state)
-        update_code_model_state()
-
-        # --- Shortcuts -----------------------------------------------------
-        shortcuts = pages["shortcuts"]
-        hotkey_specs = (
-            ("open", "hotkey_label", DEFAULT_HOTKEY),
-            ("voice", "hotkey_voice_label", DEFAULT_VOICE_HOTKEY),
-            ("code", "hotkey_code_label", DEFAULT_CODE_HOTKEY),
-        )
-        hotkey_fields: dict[str, tk.Entry] = {}
-        for action, label_key, default_value in hotkey_specs:
-            section_label(shortcuts, get_text(label_key, lang))
-            field = tk.Entry(shortcuts, width=50, **entry_options)
-            field.insert(0, app_cfg.get("hotkey" if action == "open" else f"hotkey_{action}", default_value))
-            field.pack(anchor="w", pady=(3, 10))
-            hotkey_fields[action] = field
-        tk.Label(
-            shortcuts,
-            text=get_text("hotkey_hint", lang),
-            font=("Arial", 9, "italic"),
-            bg=colors["background"],
-            fg=colors["muted"],
-            justify=tk.LEFT,
-            anchor="w",
-            wraplength=440,
-        ).pack(anchor="w", pady=(4, 0))
-
-        # --- Voice ---------------------------------------------------------
+    def qt_settings_payload() -> dict[str, Any]:
         from gd_core.voice import get_input_devices
 
-        voice = pages["voice"]
-        section_label(voice, get_text("settings_mic_label", lang))
-        mic_devices = get_input_devices()
-        mic_values = [get_text("mic_default_option", lang)] + [name for _, name in mic_devices]
-        mic_entry = ttk.Combobox(
-            voice,
-            width=47,
-            values=mic_values,
-            state="readonly",
-            style="GDAssistant.TCombobox",
-        )
+        cfg = load_app_config()
+        mic_devices = list(get_input_devices())
         mic_position = 0
-        for position, (device_index, _) in enumerate(mic_devices, start=1):
-            if device_index == app_cfg.get("voice_device"):
+        for position, (device_index, _name) in enumerate(mic_devices, start=1):
+            if device_index == cfg.get("voice_device"):
                 mic_position = position
                 break
-        mic_entry.current(mic_position)
-        mic_entry.pack(anchor="w", pady=(3, 12))
+        return {
+            "api_key": get_api_key(),
+            "models": list(COMMON_GEMINI_MODELS),
+            "model": cfg.get("model", DEFAULT_MODEL),
+            "thinking_effort": effort,
+            "show_context_meter": show_context,
+            "code_model": cfg.get("code_model", DEFAULT_CODE_MODEL),
+            "share_chat_code_model": bool(cfg.get("share_chat_code_model", True)),
+            "hotkey": cfg.get("hotkey", DEFAULT_HOTKEY),
+            "hotkey_voice": cfg.get("hotkey_voice", DEFAULT_VOICE_HOTKEY),
+            "hotkey_code": cfg.get("hotkey_code", DEFAULT_CODE_HOTKEY),
+            "mic_devices": mic_devices,
+            "mic_position": mic_position,
+            "wake_word_enabled": bool(cfg.get("wake_word_enabled", False)),
+            "wake_phrase": cfg.get("wake_phrase", DEFAULT_WAKE_PHRASE),
+            "voice_orb_enabled": bool(cfg.get("voice_orb_enabled", True)),
+            "theme": cfg.get("theme", DEFAULT_THEME),
+            "accent_color": cfg.get("accent_color", ""),
+            "code_mode": cfg.get("code_mode") or {},
+            "language": cfg.get("language", "en"),
+            "window_opacity": cfg.get("window_opacity", 0.93),
+            "maximize_opaque": bool(cfg.get("maximize_opaque", True)),
+            "personality": cfg.get("personality", ""),
+        }
 
-        wake_var = tk.BooleanVar(value=bool(app_cfg.get("wake_word_enabled", False)))
-        wake_check = tk.Checkbutton(
-            voice,
-            text=get_text("wake_enable_label", lang),
-            variable=wake_var,
-            **check_options,
-        )
-        wake_check.pack(anchor="w", pady=(0, 8))
-
-        section_label(voice, get_text("wake_phrase_label", lang))
-        wake_entry = tk.Entry(voice, width=50, **entry_options)
-        wake_entry.insert(0, app_cfg.get("wake_phrase", DEFAULT_WAKE_PHRASE))
-        wake_entry.pack(anchor="w", pady=(3, 10))
-
-        # The summoning sentence only means something while the listener runs.
-        def update_wake_inputs_state() -> None:
-            wake_entry.configure(state=tk.NORMAL if wake_var.get() else tk.DISABLED)
-
-        wake_check.configure(command=update_wake_inputs_state)
-        update_wake_inputs_state()
-
-        # --- Appearance ------------------------------------------------------
-        appearance = pages["appearance"]
-        lang_var = tk.StringVar(value=app_cfg.get("language", "en"))
-        theme_var = tk.StringVar(value=app_cfg.get("theme", DEFAULT_THEME))
-
-        section_label(appearance, get_text("appearance_label", lang))
-        tk.Radiobutton(appearance, text=get_text("appearance_dark", lang), variable=theme_var, value="dark", **radio_options).pack(anchor="w")
-        tk.Radiobutton(appearance, text=get_text("appearance_light", lang), variable=theme_var, value="light", **radio_options).pack(anchor="w", pady=(0, 12))
-
-        section_label(appearance, get_text("accent_color", lang))
-        accent_row = tk.Frame(appearance, bg=colors["background"])
-        accent_row.pack(anchor="w", fill=tk.X, pady=(3, 12))
-        accent_var = tk.StringVar(value=app_cfg.get("accent_color") or get_theme(theme_var.get())["accent"])
-        ttk.Combobox(accent_row, width=20, textvariable=accent_var, values=ACCENT_PRESETS, state="normal", style="GDAssistant.TCombobox").pack(side=tk.LEFT)
-
-        def pick_accent():
-            from tkinter import colorchooser
-
-            chosen = colorchooser.askcolor(color=accent_var.get(), parent=settings_win, title=get_text("accent_color", lang))
-            if chosen[1]:
-                accent_var.set(chosen[1])
-
-        tk.Button(accent_row, text=get_text("accent_pick", lang), command=pick_accent, bg=colors["button"], fg=colors["foreground"], activebackground=colors["button_active"], activeforeground=colors["foreground"], relief=tk.FLAT, bd=0, padx=8).pack(side=tk.LEFT, padx=(6, 0))
-
-        section_label(appearance, get_text("language_label", lang))
-        tk.Radiobutton(appearance, text="English", variable=lang_var, value="en", **radio_options).pack(anchor="w")
-        tk.Radiobutton(appearance, text="Tiếng Việt", variable=lang_var, value="vi", **radio_options).pack(anchor="w")
-
-        # --- Personality -------------------------------------------------------
-        personality_page = pages["personality"]
-        section_label(personality_page, get_text("personality_label", lang))
-        pers_text = tk.Text(
-            personality_page,
-            height=8,
-            width=50,
-            bg=colors["input"],
-            fg=colors["foreground"],
-            insertbackground=colors["foreground"],
-            highlightbackground=colors["border"],
-            highlightcolor=colors["accent"],
-        )
-        pers_text.insert("1.0", app_cfg.get("personality", ""))
-        pers_text.pack(anchor="w", pady=(3, 0))
-
-        # --- Code Mode ------------------------------------------------------
-        code_page = pages["code"]
-        code_cfg = app_cfg.get("code_mode") or {}
-        section_label(code_page, get_text("code_default_project", lang))
-        default_dir_row = tk.Frame(code_page, bg=colors["background"])
-        default_dir_row.pack(anchor="w", fill=tk.X, pady=(3, 8))
-        default_project_entry = tk.Entry(default_dir_row, width=42, **entry_options)
-        default_project_entry.insert(0, code_cfg.get("default_project_dir") or os.getcwd())
-        default_project_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-
-        def browse_default_project():
-            chosen = filedialog.askdirectory(parent=settings_win, title=get_text("code_select_workspace", lang))
-            if chosen:
-                default_project_entry.delete(0, tk.END)
-                default_project_entry.insert(0, chosen)
-
-        tk.Button(default_dir_row, text=get_text("code_browse", lang), command=browse_default_project, bg=colors["button"], fg=colors["foreground"], activebackground=colors["button_active"], activeforeground=colors["foreground"], relief=tk.FLAT, bd=0, padx=8).pack(side=tk.LEFT)
-
-        section_label(code_page, get_text("code_permission_mode", lang))
-        from gd_core.code_settings import permission_mode_from_label, permission_mode_label, permission_mode_options
-
-        permission_var = tk.StringVar(value=permission_mode_label(code_cfg.get("permission_mode") or "project_autonomous", lang))
-        permission_combo = ttk.Combobox(code_page, width=58, textvariable=permission_var, state="readonly", values=permission_mode_options(lang), style="GDAssistant.TCombobox")
-        permission_combo.pack(anchor="w", pady=(3, 8))
-
-        numeric_row = tk.Frame(code_page, bg=colors["background"])
-        numeric_row.pack(anchor="w", fill=tk.X, pady=(0, 8))
-        for column, (label_key, key, default) in enumerate((
-            ("code_max_iterations", "max_iterations", 20),
-            ("code_command_timeout", "command_timeout", 120),
-            ("code_checkpoint_retention", "checkpoint_retention", 20),
-            ("code_editor_font", "editor_font_size", 11),
-            ("code_tab_size", "tab_size", 4),
-        )):
-            cell = tk.Frame(numeric_row, bg=colors["background"])
-            cell.grid(row=0, column=column, padx=(0, 10), sticky="w")
-            tk.Label(cell, text=get_text(label_key, lang), bg=colors["background"], fg=colors["foreground"], font=("Arial", 8), height=2, wraplength=100, justify=tk.LEFT, anchor="w").pack(anchor="w", fill=tk.X)
-            value = tk.StringVar(value=str(code_cfg.get(key, default)))
-            tk.Entry(cell, width=8, textvariable=value, justify=tk.CENTER, **entry_options).pack(anchor="w", pady=(2, 0))
-            numeric_row.grid_columnconfigure(column, weight=1)
-            if key == "max_iterations":
-                iterations_var = value
-            elif key == "command_timeout":
-                timeout_var = value
-            elif key == "checkpoint_retention":
-                retention_var = value
-            elif key == "editor_font_size":
-                font_var = value
-            else:
-                tab_var = value
-
-        auto_index_var = tk.BooleanVar(value=bool(code_cfg.get("auto_index", True)))
-        dependencies_var = tk.BooleanVar(value=bool(code_cfg.get("allow_dependency_install", True)))
-        tk.Checkbutton(code_page, text=get_text("code_auto_index", lang), variable=auto_index_var, **check_options).pack(anchor="w")
-        tk.Checkbutton(code_page, text=get_text("code_allow_dependencies", lang), variable=dependencies_var, **check_options).pack(anchor="w", pady=(0, 8))
-
-        section_label(code_page, get_text("code_ignored_dirs", lang))
-        ignored_text = tk.Text(code_page, height=4, width=70, bg=colors["input"], fg=colors["foreground"], insertbackground=colors["foreground"], bd=0, highlightthickness=1, highlightbackground=colors["border"], font=("Consolas", 9))
-        ignored_text.insert("1.0", "\n".join(code_cfg.get("ignored_dirs") or []))
-        ignored_text.pack(anchor="w", pady=(3, 8))
-
-        section_label(code_page, get_text("code_approved_patterns", lang))
-        approved_text = tk.Text(code_page, height=3, width=70, bg=colors["input"], fg=colors["foreground"], insertbackground=colors["foreground"], bd=0, highlightthickness=1, highlightbackground=colors["border"], font=("Consolas", 9))
-        approved_text.insert("1.0", "\n".join(code_cfg.get("approved_patterns") or []))
-        approved_text.pack(anchor="w", pady=(3, 0))
-
-        footer = tk.Frame(settings_win, bg=colors["background"])
-        footer.pack(fill=tk.X, padx=16, pady=(6, 14))
-
-        def save_settings():
-            nonlocal model, code_panel, theme, personality
-            accent_color = accent_var.get().strip()
-            if not is_hex_color(accent_color):
-                messagebox.showerror(get_text("settings_title", lang), get_text("accent_invalid", lang), parent=settings_win)
-                return
-            new_key = key_entry.get().strip()
-            if not new_key:
-                messagebox.showerror("Error", get_text("err_empty_key", lang), parent=settings_win)
-                return
-            try:
-                new_code_mode = {
-                    "permission_mode": permission_mode_from_label(permission_var.get(), lang),
-                    "max_iterations": int(iterations_var.get()),
-                    "command_timeout": int(timeout_var.get()),
-                    "checkpoint_retention": int(retention_var.get()),
-                    "editor_font_size": int(font_var.get()),
-                    "tab_size": int(tab_var.get()),
-                    "auto_index": auto_index_var.get(),
-                    "allow_dependency_install": dependencies_var.get(),
-                    "ignored_dirs": [line.strip() for line in ignored_text.get("1.0", tk.END).splitlines() if line.strip()],
-                    "approved_patterns": [line.strip() for line in approved_text.get("1.0", tk.END).splitlines() if line.strip()],
-                    "default_project_dir": default_project_entry.get().strip() or os.getcwd(),
-                }
-            except ValueError:
-                messagebox.showerror(get_text("settings_title", lang), get_text("code_settings_invalid", lang), parent=settings_win)
-                return
-            new_hotkeys = {
-                action: hotkey_fields[action].get().strip() or default_value
-                for action, _label_key, default_value in hotkey_specs
-            }
-            failed_actions = [
-                action for action, keys in new_hotkeys.items()
-                if not update_hotkey(action, keys)
-            ]
-            for action, _, default in hotkey_specs:
-                if action in failed_actions:
-                    new_hotkeys[action] = _hotkey_registry.get(action, {}).get("keys") or default
-            log_debug(
-                "[SETTINGS] Saved. Hotkeys: "
-                + ", ".join(f"{action}={keys}" for action, keys in new_hotkeys.items())
+    def finish_qt_settings(values: dict[str, Any]) -> None:
+        # Runs on the controller thread (scheduled by open_qt_settings via root.after).
+        if not str(values.get("api_key") or "").strip():
+            service.notice("Error", get_text("err_empty_key", lang), "error")
+            return
+        accent_color = str(values.get("accent_color") or "").strip()
+        if accent_color and not is_hex_color(accent_color):
+            service.notice(get_text("settings_title", lang), get_text("accent_invalid", lang), "error")
+            return
+        failed_actions = apply_settings(values)
+        if failed_actions:
+            service.notice(
+                get_text("settings_success_title", lang),
+                get_text("settings_hotkey_failed_msg", lang),
+                "warning",
             )
-            if failed_actions:
-                log_debug(f"[SETTINGS] Hotkey registration failed for: {', '.join(failed_actions)}")
-            save_api_key(new_key)
-            new_chat_model = model_entry.get().strip() or DEFAULT_MODEL
-            mic_choice = mic_entry.current()
-            new_voice_device = None if mic_choice <= 0 else mic_devices[mic_choice - 1][0]
-            save_app_config({
-                "model": new_chat_model,
-                "code_model": code_model_var.get().strip() or DEFAULT_CODE_MODEL,
-                "share_chat_code_model": share_models_var.get(),
-                "theme": theme_var.get(),
-                "accent_color": accent_color,
-                "hotkey": new_hotkeys["open"],
-                "hotkey_voice": new_hotkeys["voice"],
-                "hotkey_code": new_hotkeys["code"],
-                "voice_device": new_voice_device,
-                "wake_word_enabled": wake_var.get(),
-                "wake_phrase": wake_entry.get().strip() or DEFAULT_WAKE_PHRASE,
-                "personality": pers_text.get("1.0", tk.END).strip(),
-                "language": lang_var.get(),
-                "code_mode": new_code_mode,
-            })
-            from gd_core.voice import set_voice_input_device
+        else:
+            service.notice(
+                get_text("settings_success_title", lang),
+                get_text("settings_saved_msg", lang),
+            )
 
-            set_voice_input_device(new_voice_device)
-            apply_wake_settings()
-            # Apply the selected chat model now; a Code panel is rebuilt using
-            # the current share/separate-code-model choice on its next display.
-            model = new_chat_model
-            personality = pers_text.get("1.0", tk.END).strip()
-            session.update_settings(model, personality)
-            theme = theme_var.get()
-            apply_chat_theme(theme, accent_color)
-            code_was_visible = code_panel is not None and bool(code_panel.winfo_manager())
-            if code_panel is not None:
-                code_panel.destroy()
-                code_panel = None
-            if code_was_visible:
-                switch_to_code()
-            if failed_actions:
-                messagebox.showwarning(
-                    get_text("settings_success_title", lang),
-                    get_text("settings_hotkey_failed_msg", lang),
-                    parent=settings_win,
-                )
-            else:
-                messagebox.showinfo(get_text("settings_success_title", lang), get_text("settings_saved_msg", lang), parent=settings_win)
-            settings_win.destroy()
+    def open_qt_settings() -> bool:
+        try:
+            service.on_settings_saved(
+                lambda values: root.after(0, lambda: finish_qt_settings(values))
+            )
+            service.open_settings(qt_settings_payload(), colors, lang)
+            return True
+        except Exception as error:
+            log_debug(f"[QT] settings window failed: {error}")
+            return False
 
-        tk.Button(
-            footer,
-            text=get_text("btn_close", lang),
-            command=settings_win.destroy,
-            bg=colors["button"],
-            fg=colors["foreground"],
-            activebackground=colors["button_active"],
-            activeforeground=colors["foreground"],
-            width=12,
-        ).pack(side=tk.RIGHT)
-        tk.Button(
-            footer,
-            text=get_text("btn_save", lang),
-            command=save_settings,
-            bg=colors["accent"],
-            fg="#ffffff",
-            activebackground=colors["accent_active"],
-            activeforeground="#ffffff",
-            width=16,
-        ).pack(side=tk.RIGHT, padx=(0, 8))
+    def open_settings_dialog() -> None:
+        if not open_qt_settings():
+            log_debug("[QT] settings unavailable")
 
-        show_category("technical")
-
-    file_menu.add_command(label=get_text("menu_settings", lang), command=open_settings_dialog)
-    file_menu.add_separator()
-    file_menu.add_command(label=get_text("menu_exit", lang), command=lambda: os._exit(0))
-
-    mode_bar = tk.Frame(root, bg=colors["panel"], padx=4, pady=3)
-    mode_bar.pack(fill=tk.X, side=tk.TOP, pady=(0, 8))
+    exit_item = (get_text("menu_exit", lang), lambda: os._exit(0))
+    file_menu = [(get_text("skills_title", lang), lambda: open_skills_dialog()), None, exit_item]
+    code_file_menu = [
+        (get_text("menu_settings", lang), open_settings_dialog),
+        (get_text("skills_title", lang), lambda: open_code_skills_dialog()),
+        None, exit_item,
+    ]
 
     store = ConversationStore()
     current_conv: dict[str, Any] | None = None
+    sidebar_archived = False
+
+    def sidebar_rows() -> list[dict[str, Any]]:
+        suffix = get_text("sidebar_archived_suffix", lang)
+        rows: list[dict[str, Any]] = []
+        for conv in store.list_conversations("chat", include_archived=sidebar_archived):
+            title = str(conv.get("title") or "...")
+            label = title + suffix if conv.get("status") == "archived" else title
+            rows.append({"id": conv["id"], "label": label, "title": title,
+                         "status": conv.get("status", "active")})
+        return rows
+
+    def push_sidebar_rows() -> None:
+        service.chat_op("rows", {
+            "rows": sidebar_rows(),
+            "current": current_conv["id"] if current_conv else None,
+        })
 
     def persist_chat_message(conv: dict[str, Any] | None, role: str, content: str) -> None:
         if conv is None:
             return
         store.append_message(conv["id"], role, content)
-        chat_sidebar.refresh()
+        push_sidebar_rows()
 
     def apply_chat_conversation(conv: dict[str, Any]) -> None:
         nonlocal current_conv, session
         if (current_conv or {}).get("id") != conv["id"]:
             clear_attachments()
-        end_stream_block()
         current_conv = conv
         session = AssistantSession(
             client, model, personality, seed_messages=conv.get("messages") or [],
             skills=[str(item) for item in conv.get("skills") or []],
         )
-        transcript.configure(state=tk.NORMAL)
-        transcript.delete("1.0", tk.END)
-        transcript.configure(state=tk.DISABLED)
+        service.chat_op("clear")
+        refresh_context()
         for message in conv.get("messages") or []:
             content = str(message.get("content", ""))
             if message.get("role") == "user":
                 add_message("You", content)
             else:
                 add_markdown_message("GD", content)
-        chat_sidebar.set_current(conv["id"])
-        if "skills_button" in locals():
-            refresh_skill_button()
+        push_sidebar_rows()
+        push_skills()
 
     def start_new_chat() -> None:
-        conv = store.create_conversation("chat", title=get_text("sidebar_new_chat", lang))
-        apply_chat_conversation(conv)
+        nonlocal current_conv, session
+        clear_attachments()
+        selected = selected_skills()
+        current_conv = None
+        session = AssistantSession(client, model, personality, skills=selected)
+        service.chat_op("clear")
+        refresh_context()
+        push_sidebar_rows()
+        push_skills()
+
+    def ensure_current_conversation(title: str) -> dict[str, Any]:
+        nonlocal current_conv
+        if current_conv is None:
+            selected = selected_skills()
+            current_conv = store.create_conversation("chat", title=title)
+            current_conv["skills"] = selected
+            store.save_conversation(current_conv)
+            push_sidebar_rows()
+            push_skills()
+        return current_conv
 
     def open_chat_conversation(conv_id: str | None) -> None:
         if conv_id is None:
@@ -1681,290 +1587,153 @@ def launch_chat_ui(
         if conv is not None and conv.get("type") == "chat":
             apply_chat_conversation(conv)
 
-    def convert_chat_to_code(conv_id: str) -> None:
+    def convert_chat_to_code(conv_id: str, target_dir: str) -> None:
+        # The confirm + folder pick ran in the Qt sidebar; this only mutates
+        # the store and switches modes.
         conv = store.load_conversation(conv_id)
         if conv is None or conv.get("type") != "chat":
             return
-        if not messagebox.askyesno(
-            get_text("ctx_to_code", lang), get_text("convert_confirm", lang), parent=root
-        ):
-            return
-        chosen = filedialog.askdirectory(parent=root, title=get_text("convert_pick_dir", lang))
-        if not chosen:
-            return
-        store.convert_to_code(conv_id, chosen)
-        chat_sidebar.refresh()
+        store.convert_to_code(conv_id, target_dir)
         if current_conv is not None and current_conv["id"] == conv_id:
             start_new_chat()
+        else:
+            push_sidebar_rows()
+        service.chat_op("forget_draft", {"id": conv_id})
         switch_to_code(conv_id)
 
-    chat_sidebar = ConversationSidebar(
-        root,
-        store,
-        "chat",
-        colors,
-        lang,
-        on_open=open_chat_conversation,
-        on_new=start_new_chat,
-        on_convert=convert_chat_to_code,
-    )
-    chat_sidebar.pack(side=tk.LEFT, fill=tk.Y)
+    menu_button_rects: dict[str, list[int]] = {}
 
-    def show_dropdown(menu: Any, button: Any) -> None:
-        """Open a reliable themed popup under one of the custom menu buttons."""
+    def show_dropdown(menu: Any, rects: dict[str, list[int]]) -> None:
+        """Open the themed popup for a File/Mode menu. ``rects`` carries the
+        live button rectangles (global coords) so a dismiss click swallowed by
+        the popup's mouse grab can be replayed as a sibling menu open."""
+        nonlocal menu_button_rects
+        menu_button_rects = dict(rects)
         try:
-            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-        finally:
-            menu.grab_release()
+            service.on_menu_trigger(
+                lambda index: root.after(0, lambda: invoke_menu_item(menu, index))
+            )
+            service.on_menu_closed(
+                lambda point: root.after(0, lambda: handle_menu_dismiss(menu, point))
+            )
+            service.show_menu(menu_descriptors(menu), colors)
+        except Exception as error:
+            log_debug(f"[QT] menu failed: {error}")
 
-    file_button = tk.Button(
-        mode_bar,
-        text=get_text("menu_file", lang),
-        command=lambda: show_dropdown(file_menu, file_button),
-        relief=tk.FLAT,
-        bg=colors["panel"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-        padx=10,
-    )
-    file_button.pack(side=tk.LEFT)
-    mode_button = tk.Button(
-        mode_bar,
-        text=get_text("menu_mode", lang),
-        command=lambda: show_dropdown(mode_menu, mode_button),
-        relief=tk.FLAT,
-        bg=colors["panel"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-        padx=10,
-    )
-    mode_button.pack(side=tk.LEFT)
-
-    root.update_idletasks()
-    hwnd = root.winfo_id()
-    _active_hwnd = ctypes.windll.user32.GetParent(hwnd) or hwnd
-    root.protocol("WM_DELETE_WINDOW", root.withdraw)
-    root.after(100, lambda: bring_to_foreground(_active_hwnd))
-
-    chat_frame = tk.Frame(root, bg=colors["background"])
-    chat_frame.pack(fill=tk.BOTH, expand=True)
-
-    transcript = scrolledtext.ScrolledText(
-        chat_frame,
-        wrap=tk.WORD,
-        state=tk.DISABLED,
-        bg=colors["panel"],
-        fg=colors["foreground"],
-        insertbackground=colors["foreground"],
-        highlightbackground=colors["border"],
-        highlightcolor=colors["accent"],
-        font=("Segoe UI", 10),
-    )
-    transcript.grid(row=0, column=0, columnspan=5, sticky="nsew")
-    configure_tags(transcript, colors)
-
-    # The plus button sits left of the text box and queues files for the next
-    # message; text files are inlined, images/PDFs ride along as attachments.
-    attach_button = tk.Button(
-        chat_frame,
-        text="+",
-        width=3,
-        bg=colors["button"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-    )
-    attach_button.grid(row=1, column=0, sticky="w", pady=(12, 0))
+    def handle_menu_dismiss(menu: Any, point: Any) -> None:
+        """Replay a dismiss click the Qt popup's mouse grab swallowed: if the
+        user hit the sibling File/Mode button, open that menu right away so
+        switching menus stays one click (Esc and item picks arrive as None)."""
+        if point is None:
+            return
+        sibling_kind = "file" if menu is mode_menu else "mode"
+        rect = menu_button_rects.get(sibling_kind)
+        if not rect:
+            return
+        x, y = point
+        if rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]:
+            show_dropdown(mode_menu if sibling_kind == "mode" else (
+                code_file_menu if _ui_mode == "code" else file_menu
+            ), menu_button_rects)
 
     pending_files: list[Path] = []
 
-    message_box = tk.Entry(
-        chat_frame,
-        bg=colors["input"],
-        fg=colors["foreground"],
-        insertbackground=colors["foreground"],
-        highlightbackground=colors["border"],
-        highlightcolor=colors["accent"],
-    )
-    message_box.grid(row=1, column=1, sticky="ew", pady=(12, 0))
-    from ui_tk.skill_dialog import SkillAutocomplete
-    from ui_tk.tooltip import Tooltip
+    def push_attachments() -> None:
+        service.chat_op("attachments", {"paths": [str(path) for path in pending_files]})
 
-    skill_autocomplete = SkillAutocomplete(message_box, lambda: session.skill_manager.discover(), colors)
-
-    send_button = tk.Button(
-        chat_frame,
-        text=get_text("btn_send", lang),
-        bg=colors["accent"],
-        fg="#ffffff",
-        activebackground=colors["accent_active"],
-        activeforeground="#ffffff",
-    )
-    send_button.grid(row=1, column=2, sticky="e", padx=(8, 0), pady=(12, 0))
-
-    skills_button = tk.Button(
-        chat_frame,
-        text=get_text("skills_title", lang),
-        bg=colors["button"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-    )
-    skills_button.grid(row=1, column=3, sticky="e", padx=(6, 0), pady=(12, 0))
-
-    mic_button = tk.Button(
-        chat_frame,
-        text=get_text("btn_voice", lang),
-        width=12,
-        bg=colors["button"],
-        fg=colors["foreground"],
-        activebackground=colors["button_active"],
-        activeforeground=colors["foreground"],
-    )
-    mic_button.grid(row=1, column=4, sticky="e", padx=(6, 0), pady=(12, 0))
-
-    attach_strip = AttachStrip(
-        chat_frame,
-        colors,
-        clear_text=get_text("attach_clear", lang),
-        on_remove=lambda index: remove_attachment(index),
-        on_clear=lambda: clear_attachments(),
-    )
-
-    status = tk.StringVar(value=get_text("status_ready", lang))
-    status_label = tk.Label(
-        chat_frame,
-        textvariable=status,
-        anchor="w",
-        bg=colors["background"],
-        fg=colors["foreground"],
-    )
-    status_label.grid(row=3, column=0, columnspan=5, sticky="ew", pady=(6, 0))
-
-    chat_frame.columnconfigure(1, weight=1)
-    chat_frame.rowconfigure(0, weight=1)
-
-    def refresh_attachments() -> None:
-        if pending_files:
-            attach_strip.refresh(pending_files)
-            attach_strip.grid(row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
-        else:
-            attach_strip.grid_remove()
+    def queue_attachments(paths: list[Any]) -> None:
+        added = 0
+        for item in paths:
+            path = Path(str(item))
+            if path not in pending_files:
+                pending_files.append(path)
+                added += 1
+        if added:
+            log_debug(f"[ATTACH] Queued {added} file(s) for the next message")
+        push_attachments()
 
     def remove_attachment(index: int) -> None:
         if 0 <= index < len(pending_files):
             pending_files.pop(index)
-        refresh_attachments()
+        push_attachments()
 
     def clear_attachments() -> None:
         pending_files.clear()
-        refresh_attachments()
+        push_attachments()
 
-    def open_attach_dialog() -> None:
-        chosen = filedialog.askopenfilenames(parent=root, title=get_text("attach_files_title", lang))
-        if chosen:
-            log_debug(f"[ATTACH] Queued {len(chosen)} file(s) for the next message")
-        for item in chosen:
-            path = Path(item)
-            if path not in pending_files:
-                pending_files.append(path)
-        refresh_attachments()
+    class _StatusProxy:
+        """StringVar stand-in: routes status text into the Qt chat window."""
 
-    attach_button.configure(command=open_attach_dialog)
+        def set(self, text: str) -> None:
+            service.chat_op("status", {"text": text})
 
-    def skill_tooltip_text() -> str:
-        active = set((current_conv or {}).get("skills") or [])
-        names = [skill.name for skill in session.skill_manager.discover() if skill.id in active]
-        return "\n".join(names) if names else get_text("skills_empty", lang)
+    status = _StatusProxy()
+    inputs_enabled = True
 
-    def refresh_skill_button() -> None:
-        active_ids = (current_conv or {}).get("skills") or []
-        skills_button.configure(
-            text=get_text("skills_count", lang).format(count=len(active_ids)),
-            highlightbackground=colors["accent"] if active_ids else colors["border"],
-            highlightcolor=colors["accent"],
-            highlightthickness=1 if active_ids else 0,
-        )
+    def selected_skills() -> list[str]:
+        if current_conv is not None:
+            return list(current_conv.get("skills") or [])
+        return list(session.skills)
+
+    def skill_payload() -> dict[str, Any]:
+        return {
+            "skills": [
+                {"id": skill.id, "name": skill.name, "description": skill.description, "path": str(skill.path)}
+                for skill in session.skill_manager.discover()
+            ],
+            "active": selected_skills(),
+        }
+
+    def push_skills() -> None:
+        service.chat_op("skills", skill_payload())
+
+    def apply_skill_selection(active_ids: list[str]) -> None:
+        if current_conv:
+            latest = store.load_conversation(current_conv["id"])
+            if latest is None:
+                return
+            latest["skills"] = list(active_ids)
+            store.save_conversation(latest)
+            current_conv.update(latest)
+        session.set_skills(active_ids)
+        push_skills()
 
     def open_skills_dialog() -> None:
-        from ui_tk.skill_dialog import SkillDialog
         owner = session
 
         def changed(active_ids):
-            if owner is not session:
-                return
-            if current_conv:
-                latest = store.load_conversation(current_conv["id"])
-                if latest is None:
-                    return
-                latest["skills"] = list(active_ids)
-                store.save_conversation(latest)
-                current_conv.update(latest)
-            session.set_skills(active_ids)
-            refresh_skill_button()
+            if owner is session:
+                apply_skill_selection(list(active_ids))
 
-        SkillDialog(root, None, list((current_conv or {}).get("skills") or []), lang, changed, colors=colors)
-
-    skills_button.configure(command=open_skills_dialog)
-    Tooltip(skills_button, skill_tooltip_text)
-    refresh_skill_button()
+        try:
+            service.on_skills_changed(
+                lambda active_ids: root.after(0, lambda: changed(active_ids))
+            )
+            service.open_skills(skill_payload(), colors, lang)
+        except Exception as error:
+            log_debug(f"[QT] skills window failed: {error}")
 
     def add_message(speaker: str, text: str) -> None:
-        transcript.configure(state=tk.NORMAL)
-        transcript.insert(tk.END, f"{speaker}: ")
-        insert_mentions(transcript, text)
-        transcript.insert(tk.END, "\n\n")
-        transcript.configure(state=tk.DISABLED)
-        transcript.see(tk.END)
+        service.chat_op("append", {"speaker": speaker, "text": text, "markdown": False})
 
     def add_markdown_message(speaker: str, text: str) -> None:
-        transcript.configure(state=tk.NORMAL)
-        transcript.insert(tk.END, f"{speaker}: ")
-        insert_markdown(transcript, text)
-        transcript.insert(tk.END, "\n\n")
-        transcript.configure(state=tk.DISABLED)
-        transcript.see(tk.END)
+        service.chat_op("append", {"speaker": speaker, "text": text, "markdown": True})
 
     def set_inputs_enabled(enabled: bool) -> None:
-        state = tk.NORMAL if enabled else tk.DISABLED
-        message_box.configure(state=state)
-        send_button.configure(state=state)
-        mic_button.configure(state=state)
-        attach_button.configure(state=state)
-        skills_button.configure(state=state)
+        nonlocal inputs_enabled
+        inputs_enabled = enabled
+        service.chat_op("inputs", {"enabled": enabled})
+
+    def set_mic_label(text: str) -> None:
+        service.chat_op("mic_text", {"text": text})
 
     def begin_stream_block() -> None:
-        transcript.configure(state=tk.NORMAL)
-        transcript.insert(tk.END, "GD: ")
-        transcript.mark_set("stream_start", "end-1c")
-        transcript.mark_gravity("stream_start", tk.LEFT)
-        transcript.configure(state=tk.DISABLED)
-
-    def end_stream_block() -> None:
-        if "stream_start" in transcript.mark_names():
-            transcript.mark_unset("stream_start")
+        service.chat_op("stream_begin")
 
     active_stop_event: threading.Event | None = None
 
     def set_send_stop_mode(stop_mode: bool) -> None:
-        if stop_mode:
-            send_button.configure(
-                text=get_text("btn_stop", lang),
-                command=stop_current_request,
-                state=tk.NORMAL,
-                bg=colors["error"],
-                activebackground=colors["error"],
-            )
-        else:
-            send_button.configure(
-                text=get_text("btn_send", lang),
-                command=submit_message,
-                bg=colors["accent"],
-                activebackground=colors["accent_active"],
-                state=tk.NORMAL,
-            )
+        service.chat_op("send_mode", {"stop": stop_mode})
 
     def stop_current_request() -> None:
         if active_stop_event is not None:
@@ -1972,61 +1741,11 @@ def launch_chat_ui(
         status.set(get_text("status_stopping", lang))
 
     def apply_chat_theme(theme_name: str, accent_color: str | None = None) -> None:
-        """Apply the selected shared appearance to the active Chat widgets."""
+        """Apply the shared appearance to both Qt windows."""
         nonlocal colors
         colors = get_theme(theme_name, accent_color)
-        root.configure(bg=colors["background"])
-        apply_ttk_theme(colors)
-        apply_menu_theme(colors)
-        mode_bar.configure(bg=colors["panel"])
-        for button in (file_button, mode_button):
-            button.configure(
-                bg=colors["panel"],
-                fg=colors["foreground"],
-                activebackground=colors["button_active"],
-                activeforeground=colors["foreground"],
-            )
-        chat_frame.configure(bg=colors["background"])
-        transcript.configure(
-            bg=colors["panel"],
-            fg=colors["foreground"],
-            insertbackground=colors["foreground"],
-            highlightbackground=colors["border"],
-            highlightcolor=colors["accent"],
-        )
-        message_box.configure(
-            bg=colors["input"],
-            fg=colors["foreground"],
-            insertbackground=colors["foreground"],
-            highlightbackground=colors["border"],
-            highlightcolor=colors["accent"],
-        )
-        send_button.configure(
-            bg=colors["accent"],
-            activebackground=colors["accent_active"],
-        )
-        mic_button.configure(
-            bg=colors["button"],
-            fg=colors["foreground"],
-            activebackground=colors["button_active"],
-            activeforeground=colors["foreground"],
-        )
-        attach_button.configure(
-            bg=colors["button"],
-            fg=colors["foreground"],
-            activebackground=colors["button_active"],
-            activeforeground=colors["foreground"],
-        )
-        skills_button.configure(
-            bg=colors["button"],
-            fg=colors["foreground"],
-            activebackground=colors["button_active"],
-            activeforeground=colors["foreground"],
-        )
-        attach_strip.update_palette(colors)
-        status_label.configure(bg=colors["background"], fg=colors["foreground"])
-        configure_tags(transcript, colors)
-        chat_sidebar.update_palette(colors)
+        service.chat_op("palette", {"palette": colors})
+        service.code_op("palette", {"palette": colors})
 
     def perform_text_request(
         message: str,
@@ -2036,7 +1755,7 @@ def launch_chat_ui(
         extra_parts: list[Any] | None = None,
     ) -> None:
         stream_pieces: list[str] = []
-        stream_render_job: str | None = None
+        stream_render_job: asyncio.TimerHandle | None = None
         request_failed = False
         streamed = False
 
@@ -2045,13 +1764,7 @@ def launch_chat_ui(
             stream_render_job = None
             if session is not request_session or active_stop_event is not stop_event:
                 return
-            if "stream_start" not in transcript.mark_names():
-                return
-            transcript.configure(state=tk.NORMAL)
-            transcript.delete("stream_start", "end-1c")
-            insert_markdown(transcript, "".join(stream_pieces))
-            transcript.configure(state=tk.DISABLED)
-            transcript.see(tk.END)
+            service.chat_op("stream_replace", {"text": "".join(stream_pieces)})
 
         def schedule_stream_render() -> None:
             nonlocal stream_render_job
@@ -2076,22 +1789,25 @@ def launch_chat_ui(
         def finish():
             nonlocal active_stop_event
             if stream_render_job is not None:
-                root.after_cancel(stream_render_job)
+                stream_render_job.cancel()
             if not request_failed and reply:
                 persist_chat_message(request_conv, "assistant", reply)
             if active_stop_event is not stop_event:
                 return
             if session is request_session:
-                render_stream_text()
-                transcript.configure(state=tk.NORMAL)
+                refresh_context()
                 if request_failed:
-                    transcript.insert(tk.END, reply)
-                elif not streamed:
-                    insert_markdown(transcript, reply)
-                transcript.insert(tk.END, "\n\n")
-                transcript.configure(state=tk.DISABLED)
-                transcript.see(tk.END)
-                end_stream_block()
+                    if streamed:
+                        service.chat_op("stream_replace", {"text": "".join(stream_pieces)})
+                    service.chat_op("stream_finish", {
+                        "text": reply, "markdown": False, "append": bool(streamed),
+                    })
+                elif streamed:
+                    service.chat_op("stream_finish", {
+                        "text": "".join(stream_pieces), "markdown": True,
+                    })
+                else:
+                    service.chat_op("stream_finish", {"text": reply, "markdown": True})
             elif request_conv and current_conv and current_conv["id"] == request_conv["id"]:
                 # The user left and reopened this chat before the reply finished.
                 open_chat_conversation(request_conv["id"])
@@ -2099,12 +1815,14 @@ def launch_chat_ui(
             set_send_stop_mode(False)
             status.set(get_text("status_ready", lang))
             set_inputs_enabled(True)
-            message_box.focus_set()
+            service.chat_op("focus_input")
         root.after(0, finish)
 
-    def submit_message(_event: Any = None) -> None:
+    def submit_message(text: str) -> None:
         nonlocal active_stop_event
-        message = message_box.get().strip()
+        if not inputs_enabled:
+            return
+        message = str(text or "").strip()
         if not message and not pending_files: return
         if message and message.lower() in {"/quit", "/exit"}:
             root.destroy()
@@ -2114,16 +1832,17 @@ def launch_chat_ui(
             request_text, extra_parts = prepare_chat_message(message, files)
         except OSError as error:
             warning = get_text("attachment_failed", lang).format(name=str(error))
-            messagebox.showerror(get_text("attach_files_title", lang), warning, parent=root)
+            service.notice(get_text("attach_files_title", lang), warning, "error")
             return
-        message_box.delete(0, tk.END)
+        service.chat_op("clear_input")
         clear_attachments()
         if files:
             summary = display_summary(files)
             add_message("You", f"{message}\n{summary}" if message else summary)
         else:
             add_message("You", message)
-        persist_chat_message(current_conv, "user", request_text)
+        request_conv = ensure_current_conversation(message or display_summary(files))
+        persist_chat_message(request_conv, "user", request_text)
         stop_event = threading.Event()
         active_stop_event = stop_event
         status.set(get_text("status_thinking", lang))
@@ -2132,7 +1851,7 @@ def launch_chat_ui(
         set_send_stop_mode(True)
         threading.Thread(
             target=perform_text_request,
-            args=(f"[TEXT] {request_text}", session, current_conv, stop_event, extra_parts),
+            args=(f"[TEXT] {request_text}", session, request_conv, stop_event, extra_parts),
             daemon=True,
         ).start()
 
@@ -2141,6 +1860,8 @@ def launch_chat_ui(
         recording = False
         request_session = session
         request_conv = current_conv
+        orb = get_qt_service() if load_app_config().get("voice_orb_enabled", True) else None
+        wire_orb_expand(orb)
         try:
             if wake_listener is not None:
                 wake_listener.pause()
@@ -2150,60 +1871,90 @@ def launch_chat_ui(
 
                 voice_app = get_voice_assistant(debug=DEBUG_CONSOLE, device=load_app_config().get("voice_device"))
 
-            root.after(0, lambda: [status.set(get_text("status_listening", lang)), mic_button.configure(text=get_text("status_listening", lang))])
+            root.after(0, lambda: [status.set(get_text("status_listening", lang)), set_mic_label(get_text("status_listening", lang))])
+            if orb is not None:
+                orb.show_state("listening")
             recording = True
-            user_text = voice_app.listen_dynamic()
+            user_text = voice_app.listen_dynamic(
+                on_level=(orb.set_level if orb is not None else None)
+            )
             recording = False
             if not user_text:
                 def finish_empty():
                     add_message("GD", get_text("voice_no_speech", lang))
                     status.set(get_text("status_ready", lang))
-                    mic_button.configure(text=get_text("btn_voice", lang))
+                    set_mic_label(get_text("btn_voice", lang))
                     set_inputs_enabled(True)
+                if orb is not None:
+                    orb.hide()
                 root.after(0, finish_empty)
                 return
 
-            root.after(0, lambda: [add_message("You (Voice)", user_text), persist_chat_message(request_conv, "user", user_text), status.set(get_text("status_thinking", lang)), mic_button.configure(text=get_text("status_thinking", lang))])
+            if orb is not None:
+                orb.show_state("thinking")
+
+            def commit_voice_message():
+                nonlocal request_conv
+                request_conv = ensure_current_conversation(user_text)
+                add_message("You (Voice)", user_text)
+                persist_chat_message(request_conv, "user", user_text)
+                status.set(get_text("status_thinking", lang))
+                set_mic_label(get_text("status_thinking", lang))
+
+            root.after(0, commit_voice_message)
             reply = strip_markdown(request_session.ask(f"[VOICE] {user_text}"))
 
-            root.after(0, lambda: [add_message("GD", reply), persist_chat_message(request_conv, "assistant", reply), status.set(get_text("status_speaking", lang)), mic_button.configure(text=get_text("status_speaking", lang))])
+            if orb is not None:
+                orb.show_state("result", reply)
+            root.after(0, lambda: [add_message("GD", reply), persist_chat_message(request_conv, "assistant", reply), status.set(get_text("status_speaking", lang)), set_mic_label(get_text("status_speaking", lang))])
             voice_app.speak(reply)
+            if orb is not None:
+                orb.hide_after_turn()
         except Exception as error:
+            if orb is not None:
+                orb.hide()
             message = (get_text("microphone_failed", lang) if recording else
                        get_text("voice_request_failed", lang).format(error=friendly_error(error)))
             root.after(0, lambda: add_message("GD", message))
         finally:
             def restore_ui():
+                if session is request_session:
+                    refresh_context()
                 status.set(get_text("status_ready", lang))
-                mic_button.configure(text=get_text("btn_voice", lang))
+                set_mic_label(get_text("btn_voice", lang))
                 set_inputs_enabled(True)
                 if wake_listener is not None:
                     wake_listener.resume()
-                message_box.focus_set()
+                service.chat_op("focus_input")
             root.after(0, restore_ui)
 
     def start_voice_listening() -> None:
+        if not inputs_enabled:
+            return
         set_inputs_enabled(False)
         threading.Thread(target=perform_voice_request, daemon=True).start()
 
-    send_button.configure(command=submit_message)
-    mic_button.configure(command=start_voice_listening)
-    message_box.bind("<Return>", submit_message)
-
-    # Chat and Code intentionally share one Tk root. Switching modes never
+    # Chat and Code intentionally share one controller loop. Switching modes never
     # starts a second GD Assistant process, so the single-instance guard stays
     # meaningful and both modes can use the same configured API client.
-    code_panel: Any | None = None
+    code_controller: Any | None = None
+    code_start_dir = Path(start_dir).expanduser() if start_dir else None
+    code_pending_files: list[str] = []
+    code_show_archived = False
+
+    def push_code_attachments() -> None:
+        service.code_op("attachments", {"paths": list(code_pending_files)})
 
     wake_listener = None
 
     def handle_wake() -> None:
         # Wake word drives Chat Mode only; Code Mode sessions ignore it.
-        if code_panel is not None and code_panel.winfo_manager():
+        if _ui_mode == "code":
             return
-        if str(mic_button["state"]) == tk.DISABLED:
+        if not inputs_enabled:
             return
-        root.deiconify()
+        if not load_app_config().get("voice_orb_enabled", True):
+            service.chat_op("show")
         start_voice_listening()
 
     def apply_wake_settings() -> None:
@@ -2229,44 +1980,54 @@ def launch_chat_ui(
     apply_wake_settings()
 
     def switch_to_chat() -> None:
-        if code_panel is not None:
-            code_panel.pack_forget()
-        chat_sidebar.pack_forget()
-        chat_frame.pack_forget()
-        chat_sidebar.pack(side=tk.LEFT, fill=tk.Y)
-        chat_frame.pack(fill=tk.BOTH, expand=True)
-        root.title(f"{APP_NAME} {APP_VERSION} — {get_text('mode_chat', lang)}")
-        message_box.focus_set()
+        global _ui_mode
+        _ui_mode = "chat"
+        service.code_op("hide")
+        service.chat_op("show")
+        service.chat_op("focus_input")
 
     def switch_to_code(conversation_id: str | None = None) -> None:
-        nonlocal code_panel
-        if chat_frame.winfo_manager():
-            messagebox.showwarning(get_text("mode_code", lang), get_text("code_wip_warning", lang), parent=root)
-        chat_sidebar.pack_forget()
-        chat_frame.pack_forget()
-        if code_panel is None:
-            from ui_tk.code_gui import CodeAgentPanel
+        global _ui_mode
+        nonlocal code_controller
+        entering_code = _ui_mode != "code"
+        _ui_mode = "code"
+        service.chat_op("hide")
+        if code_controller is None:
+            from gd_core.code_controller import CodeModeController
 
             current_config = load_app_config()
             code_model = get_code_model(current_config, model)
             code_settings = current_config.get("code_mode") or {}
-            code_panel = CodeAgentPanel(
-                root,
+            service.open_code_window({
+                "palette": colors,
+                "lang": lang,
+                "title": f"{APP_NAME} {APP_VERSION}",
+                "header": get_text("mode_code", lang),
+                "opacity": float(current_config.get("window_opacity") or 0.93),
+                "maximize_opaque": bool(current_config.get("maximize_opaque", True)),
+                "models": list(COMMON_GEMINI_MODELS),
+                "model": code_model,
+                "settings": code_settings,
+            })
+            code_controller = CodeModeController(
                 client,
-                model=code_model,
-                theme=theme,
+                code_model,
+                start_dir=code_start_dir,
                 debug=DEBUG_CONSOLE,
                 lang=lang,
                 conversation_id=conversation_id,
+                store=store,
                 settings=code_settings,
-                accent_color=current_config.get("accent_color"),
-                on_settings_change=lambda updated: save_app_config({"code_mode": updated}),
+                send_op=service.code_op,
+                schedule=lambda callback: root.after(0, callback),
+                approval_callback=service.request_approval,
             )
-            code_panel.bind("<<CodeSettings>>", lambda _e: open_settings_dialog())
         elif conversation_id:
-            code_panel.load_conversation(conversation_id)
-        code_panel.pack(fill=tk.BOTH, expand=True)
-        root.title(f"{APP_NAME} {APP_VERSION} — {get_text('mode_code', lang)}")
+            code_controller.load_conversation(conversation_id)
+        service.code_op("show")
+        service.code_op("focus_input")
+        if entering_code:
+            service.notice(get_text("mode_code", lang), get_text("code_wip_warning", lang), "warning")
 
     # Voice and Code shortcuts only mean something while this window exists,
     # so they join the global "open" hotkey here rather than in main().
@@ -2277,8 +2038,7 @@ def launch_chat_ui(
 
     def hotkey_code_action() -> None:
         def toggle() -> None:
-            root.deiconify()
-            if code_panel is not None and code_panel.winfo_manager():
+            if _ui_mode == "code":
                 log_debug("[HOTKEY] Code hotkey -> switching to Chat")
                 switch_to_chat()
             else:
@@ -2320,18 +2080,269 @@ def launch_chat_ui(
         root.destroy()
         os._exit(0)
 
-    mode_menu.add_command(label=get_text("mode_chat", lang), command=switch_to_chat)
-    mode_menu.add_command(label=get_text("mode_code", lang), command=switch_to_code)
-    mode_menu.add_separator()
-    mode_menu.add_command(label=get_text("mode_open_code_terminal", lang), command=open_terminal_code)
+    mode_menu = [
+        (get_text("mode_chat", lang), switch_to_chat),
+        (get_text("mode_code", lang), switch_to_code),
+        None,
+        (get_text("mode_open_code_terminal", lang), open_terminal_code),
+    ]
 
+    def handle_chat_event(op: str, payload: Any) -> None:
+        """Dispatch a gesture from the Qt chat window (always on the controller thread)."""
+        nonlocal sidebar_archived, model, code_controller, effort
+        if op == "send":
+            submit_message(str(payload or ""))
+        elif op == "stop":
+            stop_current_request()
+        elif op == "mic":
+            start_voice_listening()
+        elif op == "attach_files":
+            queue_attachments(list(payload or []))
+        elif op == "remove_attachment":
+            remove_attachment(int(payload))
+        elif op == "clear_attachments":
+            clear_attachments()
+        elif op == "menu":
+            data = payload or {}
+            kind = str(data.get("kind") or "file")
+            show_dropdown(file_menu if kind == "file" else mode_menu, data.get("rects") or {})
+        elif op == "skills_open":
+            open_skills_dialog()
+        elif op == "settings_open":
+            open_settings_dialog()
+        elif op == "thinking_changed":
+            effort = valid_effort(model, payload)
+            save_app_config({"thinking_effort": effort})
+            refresh_context()
+        elif op == "model_changed":
+            new_model = str(payload or "").strip() or DEFAULT_MODEL
+            if new_model != model:
+                model = new_model
+                effort = "default"
+                save_app_config({"model": model, "thinking_effort": effort})
+                session.model = model
+                session.context_tokens = None
+                refresh_context()
+                if code_controller is not None:
+                    code_controller.shutdown()
+                    code_controller = None
+        elif op == "close":
+            log_debug("[CHAT] Window hidden; app stays alive in the tray")
+        elif op == "sidebar_open":
+            open_chat_conversation(payload)
+        elif op == "sidebar_new":
+            start_new_chat()
+        elif op == "sidebar_rename":
+            conv_id, title = payload
+            store.rename_conversation(str(conv_id), str(title))
+            push_sidebar_rows()
+        elif op == "sidebar_status":
+            conv_id, status_value = payload
+            store.set_status(str(conv_id), str(status_value))
+            if status_value == "archived" and current_conv is not None and current_conv.get("id") == conv_id:
+                open_chat_conversation(None)
+            else:
+                push_sidebar_rows()
+        elif op == "sidebar_delete":
+            conv_id = str(payload)
+            store.delete_conversation(conv_id)
+            if current_conv is not None and current_conv.get("id") == conv_id:
+                open_chat_conversation(None)
+            else:
+                push_sidebar_rows()
+            service.chat_op("forget_draft", {"id": conv_id})
+        elif op == "sidebar_convert":
+            conv_id, target_dir = payload
+            convert_chat_to_code(str(conv_id), str(target_dir))
+        elif op == "sidebar_archived":
+            sidebar_archived = bool(payload)
+            push_sidebar_rows()
+        else:
+            log_debug(f"[CHAT] Unknown op: {op}")
+
+    def open_code_skills_dialog() -> None:
+        if code_controller is None:
+            return
+        try:
+            active = list((code_controller.conv or {}).get("skills") or [])
+            payload = {
+                "skills": [
+                    {"id": skill.id, "name": skill.name, "description": skill.description, "path": str(skill.path)}
+                    for skill in code_controller.session.skill_manager.discover()
+                ],
+                "active": active,
+            }
+            service.on_skills_changed(
+                lambda active_ids: root.after(0, lambda: code_controller.set_skills(list(active_ids)))
+            )
+            service.open_skills(payload, colors, lang)
+        except Exception as error:
+            log_debug(f"[QT] Code skills window failed: {error}")
+
+    def handle_code_event(op: str, payload: Any) -> None:
+        nonlocal code_pending_files, code_show_archived, model, code_controller
+        if code_controller is None:
+            return
+        if op == "send":
+            if code_controller.is_busy:
+                return
+            prompt = str(payload or "")
+            files = list(code_pending_files)
+            if not prompt.strip() and not files:
+                return
+            service.code_op("clear_input")
+            code_pending_files.clear()
+            push_code_attachments()
+            code_controller.submit(prompt, files)
+        elif op == "stop":
+            code_controller.stop()
+        elif op == "attach_files":
+            for value in list(payload or []):
+                if str(value) not in code_pending_files:
+                    code_pending_files.append(str(value))
+            push_code_attachments()
+        elif op == "remove_attachment":
+            index = int(payload)
+            if 0 <= index < len(code_pending_files):
+                code_pending_files.pop(index)
+            push_code_attachments()
+        elif op == "clear_attachments":
+            code_pending_files.clear()
+            push_code_attachments()
+        elif op == "menu":
+            data = payload or {}
+            kind = str(data.get("kind") or "file")
+            show_dropdown(code_file_menu if kind == "file" else mode_menu, data.get("rects") or {})
+        elif op == "skills_open":
+            open_code_skills_dialog()
+        elif op == "settings_open":
+            open_settings_dialog()
+        elif op == "model_changed":
+            new_model = str(payload or "").strip()
+            if not new_model:
+                return
+            config = load_app_config()
+            current_id = str((code_controller.conv or {}).get("id") or "") or None
+            if config.get("share_chat_code_model", True):
+                model = new_model
+                save_app_config({"model": new_model, "code_model": new_model})
+            else:
+                save_app_config({"code_model": new_model})
+            code_controller.shutdown()
+            code_controller = None
+            service.code_op("models", {"models": list(COMMON_GEMINI_MODELS), "model": new_model})
+            switch_to_code(current_id)
+        elif op == "conversation_open":
+            code_controller.load_conversation(str(payload))
+        elif op == "new_project":
+            code_controller.new_project(str(payload))
+        elif op == "new_chat":
+            code_controller.new_chat()
+        elif op == "conversation_rename":
+            conv_id, title = payload
+            store.rename_conversation(str(conv_id), str(title))
+            current_id = str((code_controller.conv or {}).get("id") or "")
+            if current_id == str(conv_id):
+                code_controller.conv = store.load_conversation(current_id) or code_controller.conv
+            code_controller.refresh_state()
+        elif op == "conversation_status":
+            conv_id, status = payload
+            store.set_status(str(conv_id), str(status))
+            current_id = str((code_controller.conv or {}).get("id") or "") or None
+            if str(conv_id) == current_id and status == "archived":
+                code_controller.load_conversation(None)
+            else:
+                if current_id:
+                    code_controller.conv = store.load_conversation(current_id) or code_controller.conv
+                code_controller.refresh_state()
+        elif op == "conversation_delete":
+            conv_id = str(payload)
+            conversation = store.load_conversation(conv_id) or {}
+            if conversation.get("is_project"):
+                store.delete_project(conv_id)
+            else:
+                store.delete_conversation(conv_id)
+            current_id = str((code_controller.conv or {}).get("id") or "") or None
+            current_project_id = str((code_controller.conv or {}).get("project_id") or "")
+            if conv_id == current_id or (conversation.get("is_project") and current_project_id == conv_id):
+                code_controller.load_conversation(None)
+            else:
+                code_controller.refresh_state()
+        elif op == "archived_toggled":
+            code_show_archived = bool(payload)
+            code_controller.show_archived = code_show_archived
+            code_controller.refresh_state()
+        elif op == "browse_workspace":
+            code_controller.set_workspace(str(payload))
+        elif op == "add_reference":
+            code_controller.add_reference(str(payload))
+        elif op == "permission_changed":
+            code_controller.set_permission(str(payload))
+        elif op == "open_file":
+            code_controller.open_file(str(payload))
+        elif op == "save_file":
+            path, content, digest = payload
+            code_controller.save_file(str(path), str(content), digest)
+        elif op == "revert_file":
+            code_controller.open_file(str(payload))
+        elif op == "new_file":
+            code_controller.new_file(str(payload))
+        elif op == "new_folder":
+            code_controller.new_folder(str(payload))
+        elif op == "search_files":
+            code_controller.search_files(str(payload or ""))
+        elif op == "show_diff":
+            code_controller.show_diff(str(payload or ""))
+        elif op == "undo_change":
+            code_controller.undo_change(str(payload or "") or None)
+        elif op == "accept_change":
+            code_controller.accept_change(str(payload))
+        elif op == "reject_change":
+            code_controller.reject_change(str(payload))
+        elif op == "terminal_run":
+            code_controller.run_terminal(str(payload))
+        elif op == "terminal_stop":
+            code_controller.stop_terminal(str(payload or "") or None)
+        elif op == "exit":
+            code_controller.shutdown()
+            code_controller = None
+            switch_to_chat()
+        elif op == "ui_state":
+            save_app_config({"code_mode": dict(payload or {})})
+        elif op == "close":
+            log_debug("[CODE] Window hidden; session stays alive")
+        else:
+            log_debug(f"[CODE] Unknown op: {op}")
+
+    service.on_code_event(
+        lambda op, payload: root.after(0, lambda: handle_code_event(op, payload))
+    )
+    service.on_chat_event(
+        lambda op, payload: root.after(0, lambda: handle_chat_event(op, payload))
+    )
+    window_cfg = load_app_config()
+    # Create the window (hidden) before any content ops: the service drops
+    # every op until "open" has built it. Content first, then show + focus.
+    service.open_chat_window({
+        "palette": colors,
+        "lang": lang,
+        "title": f"{APP_NAME} {APP_VERSION}",
+        "header": get_text("mode_chat", lang),
+        "opacity": float(window_cfg.get("window_opacity") or 0.93),
+        "maximize_opaque": bool(window_cfg.get("maximize_opaque", True)),
+        "models": list(COMMON_GEMINI_MODELS),
+        "model": model,
+    })
     recent_chats = store.list_conversations("chat")
     if recent_chats:
         apply_chat_conversation(recent_chats[0])
     else:
         start_new_chat()
-        add_message("GD", f"{get_text('welcome_msg', lang)} (Model: {model})")
-    message_box.focus_set()
+    if start_mode == "code":
+        switch_to_code()
+    else:
+        service.chat_op("show")
+        service.chat_op("focus_input")
     root.mainloop()
 
 def friendly_error(error: Exception) -> str:
@@ -2368,15 +2379,7 @@ def main() -> int:
     lang = app_config.get("language", "en")
 
     if not check_single_instance():
-        try:
-            import tkinter as tk
-            from tkinter import messagebox
-            root = tk.Tk()
-            root.withdraw()
-            messagebox.showwarning("GD Assistant", get_text("already_running", lang))
-            root.destroy()
-        except Exception:
-            pass
+        startup_notice(get_text("already_running", lang))
         return 0
 
     parser = argparse.ArgumentParser(description="GD Assistant")
@@ -2410,35 +2413,82 @@ def main() -> int:
     personality = app_config.get("personality", DEFAULT_PERSONALITY)
 
     if not api_key or arguments.firstboot:
-        lang_res = run_setup_wizard_lang()
-        if not lang_res: return 2
-        lang = lang_res
+        # Desktop setup uses the same Qt service as Chat. Keep the legacy
+        # fallback for command-line sessions on machines without PySide.
+        wizard_data: dict | None = None
+        qt_wizard_ok = False
+        try:
+            wizard_service = get_qt_service()
+            if wizard_service is not None:
+                from gd_core.voice import get_input_devices
 
-        theme_res = run_setup_wizard_theme(lang)
-        if theme_res is None: return 2
-        theme = theme_res
+                wizard_data = wizard_service.run_wizard({
+                    "language": lang,
+                    "theme": theme,
+                    "model": model,
+                    "code_model": app_config.get("code_model", DEFAULT_CODE_MODEL),
+                    "share_chat_code_model": app_config.get("share_chat_code_model", True),
+                    "hotkey": hotkey,
+                    "models": list(COMMON_GEMINI_MODELS),
+                    "mic_devices": list(get_input_devices()),
+                    "voice_device": app_config.get("voice_device"),
+                    "personality": personality,
+                    "window_opacity": app_config.get("window_opacity", 0.93),
+                })
+                qt_wizard_ok = True
+        except Exception as error:
+            log_debug(f"[QT] wizard failed: {error}")
 
-        step1_res = run_setup_wizard_step1(lang, theme)
-        if not step1_res: return 2
-        api_key, model, code_model, share_models = step1_res
+        if not qt_wizard_ok:
+            if not (arguments.terminal or arguments.voice or arguments.code):
+                startup_notice(get_text("qt_required_msg", lang))
+                return 2
+            lang_res = run_setup_wizard_lang()
+            if not lang_res: return 2
+            lang = lang_res
+
+            theme_res = run_setup_wizard_theme(lang)
+            if theme_res is None: return 2
+            theme = theme_res
+
+            step1_res = run_setup_wizard_step1(lang, theme)
+            if not step1_res: return 2
+            api_key, model, code_model, share_models = step1_res
+            save_api_key(api_key)
+
+            step2_res = run_setup_wizard_step2(lang, theme)
+            if not step2_res: return 2
+            hotkey, voice_device = step2_res
+
+            pers_res = run_setup_wizard_step3(lang, theme)
+            if pers_res is None: return 2
+            personality = pers_res
+            wizard_data = {
+                "language": lang, "theme": theme, "window_opacity": 0.93,
+                "api_key": api_key, "model": model, "code_model": code_model,
+                "share_chat_code_model": share_models, "hotkey": hotkey,
+                "voice_device": voice_device, "personality": personality,
+            }
+        elif wizard_data is None:
+            return 2
+
+        lang = wizard_data["language"]
+        theme = wizard_data["theme"]
+        api_key = wizard_data["api_key"]
+        model = wizard_data["model"]
+        hotkey = wizard_data["hotkey"]
+        personality = wizard_data["personality"]
         save_api_key(api_key)
-
-        step2_res = run_setup_wizard_step2(lang, theme)
-        if not step2_res: return 2
-        hotkey, voice_device = step2_res
-
-        pers_res = run_setup_wizard_step3(lang, theme)
-        if pers_res is None: return 2
-        personality = pers_res
 
         save_app_config({
             "model": model,
-            "code_model": code_model,
-            "share_chat_code_model": share_models,
+            "code_model": wizard_data["code_model"],
+            "share_chat_code_model": wizard_data["share_chat_code_model"],
             "theme": theme,
-            "voice_device": voice_device,
+            "voice_device": wizard_data["voice_device"],
             "hotkey": hotkey,
             "language": lang,
+            "window_opacity": wizard_data.get("window_opacity", 0.93),
             "personality": personality
         })
 
@@ -2452,16 +2502,14 @@ def main() -> int:
         active_code_model = arguments.model or get_code_model(app_config, model)
 
         if arguments.gui or arguments.codegui:
-            from ui_tk.code_gui import launch_coding_gui
-            launch_coding_gui(
+            launch_chat_ui(
                 client,
-                model=active_code_model,
+                active_code_model,
+                lang,
+                personality,
+                theme,
+                start_mode="code",
                 start_dir=arguments.workspace,
-                theme=theme,
-                debug=DEBUG_CONSOLE,
-                lang=lang,
-                settings=app_config.get("code_mode"),
-                accent_color=app_config.get("accent_color"),
             )
             return 0
         else:
@@ -2485,19 +2533,19 @@ def main() -> int:
     else:
         def open_gui_safely():
             log_debug("[HOTKEY] Open hotkey fired")
-            global _active_root, _active_hwnd
-            if _active_root is not None:
-                try:
-                    _active_root.deiconify()
-                    if _active_hwnd:
-                        bring_to_foreground(_active_hwnd)
+            service = get_qt_service()
+            if service is not None:
+                if _ui_mode == "code":
+                    if service.code_raise():
+                        return
+                    service.code_op("show")
+                    service.code_op("focus_input")
                     return
-                except Exception:
-                    pass
-            threading.Thread(
-                target=lambda: launch_chat_ui(client, model, lang, personality, theme),
-                daemon=True,
-            ).start()
+                if service.chat_raise():
+                    return
+                service.chat_op("show")
+                return
+            log_debug("[QT] desktop service unavailable")
 
         tray_daemon = TrayDaemon(
             on_open_chat=open_gui_safely,
@@ -2514,4 +2562,10 @@ def main() -> int:
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        # Ctrl+C / IDE Stop: hard-exit like the tray Quit. Normal teardown
+        # fires the native hotkey/tray callbacks mid-finalization -> 0xC000041D.
+        cleanup_temp_files()
+        os._exit(0)

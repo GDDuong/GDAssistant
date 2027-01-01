@@ -132,7 +132,7 @@ class TerminalTests(unittest.TestCase):
     def test_structured_command_captures_output(self):
         with tempfile.TemporaryDirectory(prefix="gd_terminal_") as folder:
             manager = TerminalManager()
-            result = manager.run(sys.executable, folder, 15, args=["-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"], policy=ExecutionPolicy())
+            result = manager.run(sys.executable, folder, 15, args=["-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"], policy=ExecutionPolicy(approval_callback=lambda *_: True))
             self.assertEqual(result["status"], "FAILURE")
             self.assertEqual(result["returncode"], 3)
             self.assertIn("out", result["output"])
@@ -150,7 +150,7 @@ class TerminalTests(unittest.TestCase):
             approved_result = manager.run("git status", folder, 10, policy=policy)
             self.assertFalse(approved_result.get("permission_denied", False))
             self.assertTrue(approved)
-            started = manager.start(sys.executable, folder, 30, args=["-c", "import time; time.sleep(30)"], policy=ExecutionPolicy())
+            started = manager.start(sys.executable, folder, 30, args=["-c", "import time; time.sleep(30)"], policy=ExecutionPolicy(approval_callback=lambda *_: True))
             self.assertEqual(started["status"], "SUCCESS")
             time.sleep(0.2)
             self.assertEqual(manager.stop(started["session_id"])["status"], "SUCCESS")
@@ -241,179 +241,6 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings["permission_mode"], "project_autonomous")
         self.assertEqual(settings["ignored_dirs"], ["one", "two"])
         self.assertEqual(settings["approved_patterns"], ["git status", "npm test"])
-
-
-class UiTests(unittest.TestCase):
-    def test_standalone_code_warning(self):
-        import tkinter as tk
-        from unittest.mock import patch
-        from gd_core.translations import get_text
-        from ui_tk.code_gui import CodeAgentGUI
-
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        with patch("tkinter.Tk", return_value=root), patch("ui_tk.code_gui.CodeAgentPanel"), \
-                patch("tkinter.messagebox.showwarning") as warning:
-            CodeAgentGUI(object(), lang="vi")
-        warning.assert_called_once_with(get_text("mode_code", "vi"), get_text("code_wip_warning", "vi"), parent=root)
-        self.assertIn("WIP", root.title())
-
-    def test_skill_autocomplete_requires_whitespace(self):
-        try:
-            import tkinter as tk
-            from gd_core.skills import SkillManager
-            from ui_tk.skill_dialog import SkillAutocomplete
-            from ui_tk.themes import get_theme
-        except (ImportError, tk.TclError):
-            self.skipTest("Tk display is unavailable")
-        with tempfile.TemporaryDirectory(prefix="gd_skill_complete_") as folder:
-            manager = SkillManager(folder, Path(folder) / "user")
-            manager.create("helper", "Helpers", "Inspect first.")
-            root = tk.Tk()
-            root.withdraw()
-            try:
-                entry = tk.Entry(root)
-                entry.pack()
-                autocomplete = SkillAutocomplete(entry, manager.discover, get_theme("light"))
-                entry.insert(0, "mail@helper")
-                autocomplete._refresh()
-                self.assertIsNone(autocomplete.window)
-                entry.delete(0, tk.END)
-                entry.insert(0, "@hel")
-                autocomplete._refresh()
-                self.assertIsNotNone(autocomplete.window)
-                autocomplete._choose()
-                self.assertEqual(entry.get(), "@helper ")
-            finally:
-                root.destroy()
-
-    def test_p1_p2_ui_state_badges_and_mentions(self):
-        try:
-            import tkinter as tk
-            from ui_tk.code_gui import CodeAgentPanel
-            from ui_tk.mdrender import configure_tags, insert_mentions
-            from ui_tk.themes import get_theme
-        except (ImportError, tk.TclError):
-            self.skipTest("Tk display is unavailable")
-        with tempfile.TemporaryDirectory(prefix="gd_ui_polish_") as folder:
-            saved = []
-            root = tk.Tk()
-            root.withdraw()
-            try:
-                panel = CodeAgentPanel(
-                    root, object(), start_dir=folder,
-                    settings={"explorer_visible": False, "activity_visible": False, "terminal_expanded": False},
-                    on_settings_change=saved.append,
-                )
-                self.assertEqual(panel.explorer.winfo_manager(), "")
-                self.assertEqual(panel.activity.winfo_manager(), "")
-                self.assertEqual(panel.terminal_body.winfo_manager(), "")
-                panel.toggle_explorer()
-                self.assertTrue(saved[-1]["explorer_visible"])
-                self.assertTrue(panel.quick_start.winfo_manager())
-                panel.plan.set_steps("Demo", ["Inspect", "Change"])
-                panel.refresh_plan()
-                self.assertIn("0/2", panel.tabs.tab(panel.plan_tab, "text"))
-                self.assertIn(folder, panel._project_tooltip())
-                preview = tk.Text(root)
-                configure_tags(preview, get_theme("light"))
-                insert_mentions(preview, "Use @helper")
-                self.assertTrue(preview.tag_ranges("md_mention"))
-            finally:
-                panel.terminals.close()
-                root.destroy()
-
-    def test_permission_mode_is_scoped_to_project(self):
-        try:
-            import tkinter as tk
-            from ui_tk.code_gui import CodeAgentPanel
-        except (ImportError, tk.TclError):
-            self.skipTest("Tk display is unavailable")
-        with tempfile.TemporaryDirectory(prefix="gd_ui_project_") as folder:
-            root_path = Path(folder)
-            other_path = root_path / "other"
-            other_path.mkdir()
-            store = ConversationStore(root_path / "history")
-            root = tk.Tk()
-            root.withdraw()
-            try:
-                panel = CodeAgentPanel(root, object(), start_dir=folder, store=store, settings={"default_project_dir": folder, "auto_index": False})
-                project_id = panel.conv["id"]
-                panel.permission_var.set(permission_mode_label("supervised", "en"))
-                self.assertEqual(store.load_conversation(project_id)["permission_mode"], "supervised")
-                panel.on_new_chat()
-                self.assertEqual(panel.context.policy.mode, "supervised")
-                self.assertEqual(panel.permission_combo.get(), permission_mode_label("supervised", "en"))
-                panel.permission_var.set(permission_mode_label("advanced", "en"))
-                self.assertEqual(store.load_conversation(project_id)["permission_mode"], "advanced")
-                self.assertEqual(panel.settings["permission_mode"], "project_autonomous")
-                other = store.create_conversation("code", title="Other", workspace=str(other_path), is_project=True)
-                panel._set_conversation(other)
-                self.assertEqual(panel.context.policy.mode, "project_autonomous")
-                self.assertEqual(store.load_conversation(other["id"])["permission_mode"], "project_autonomous")
-                self.assertEqual(panel.permission_combo.get(), permission_mode_label("project_autonomous", "en"))
-            finally:
-                panel.terminals.close()
-                root.destroy()
-
-    def test_skill_creator_is_separate_themed_popup(self):
-        try:
-            import tkinter as tk
-            from ui_tk.skill_dialog import SkillDialog
-            from ui_tk.themes import get_theme
-        except (ImportError, tk.TclError):
-            self.skipTest("Tk display is unavailable")
-        with tempfile.TemporaryDirectory(prefix="gd_skill_ui_") as folder:
-            root = tk.Tk()
-            root.withdraw()
-            try:
-                colors = get_theme("light")
-                dialog = SkillDialog(root, folder, [], "en", lambda _ids: None, colors=colors)
-                dialog._show_create()
-                self.assertIsNot(dialog.create_dialog, dialog)
-                self.assertEqual(dialog.create_dialog.cget("bg"), colors["background"])
-                dialog.create_dialog.destroy()
-                dialog.destroy()
-            finally:
-                root.destroy()
-
-    def test_ide_shell_and_editor_round_trip(self):
-        try:
-            import tkinter as tk
-            from ui_tk.code_gui import CodeAgentPanel
-        except (ImportError, tk.TclError):
-            self.skipTest("Tk display is unavailable")
-        with tempfile.TemporaryDirectory(prefix="gd_ui_project_") as folder:
-            root_path = Path(folder)
-            (root_path / "main.py").write_text("def main():\n    return 1\n", encoding="utf-8")
-            root = tk.Tk()
-            root.withdraw()
-            try:
-                panel = CodeAgentPanel(root, object(), start_dir=folder, settings={"default_project_dir": folder, "auto_index": False})
-                root.update_idletasks()
-                self.assertEqual(len(panel.tabs.tabs()), 5)
-                self.assertEqual(panel.conv["workspace"], folder)
-                self.assertTrue(panel.conv["is_project"])
-                self.assertEqual(panel.permission_combo.current(), 1)
-                self.assertEqual(panel.permission_combo.get(), permission_mode_label("project_autonomous", "en"))
-                self.assertTrue(hasattr(panel, "tab_tooltips"))
-                self.assertTrue(hasattr(panel, "skills_btn"))
-                panel.toggle_terminal()
-                self.assertFalse(panel._terminal_expanded)
-                self.assertEqual(panel.terminal_body.winfo_manager(), "")
-                panel.toggle_terminal()
-                self.assertTrue(panel._terminal_expanded)
-                panel.open_file(root_path / "main.py")
-                self.assertIn("def main", panel.editor.text.get("1.0", tk.END))
-                panel.editor.text.insert(tk.END, "\n# changed\n")
-                panel.editor.save()
-                self.assertIn("# changed", (root_path / "main.py").read_text(encoding="utf-8"))
-                panel.refresh_plan()
-                panel.refresh_changes()
-            finally:
-                panel.terminals.close()
-                root.destroy()
 
 
 if __name__ == "__main__":

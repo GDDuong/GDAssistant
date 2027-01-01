@@ -42,9 +42,17 @@ SYMBOL_PATTERNS = {
 }
 
 
+def _project_text(path: Path) -> str:
+    # Discovery reads root manifests and instruction files without going
+    # through Workspace.read_text. Never follow links into another project.
+    if path.is_symlink() or not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_project_text(path))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -53,7 +61,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 def _read_toml(path: Path) -> dict[str, Any]:
     try:
         if tomllib is not None:
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
+            data = tomllib.loads(_project_text(path))
             return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         pass
@@ -79,9 +87,9 @@ def detect_minecraft(root: Path) -> dict[str, Any] | None:
         return None
     metadata = _read_json(metadata_path) if metadata_path.suffix == ".json" else _read_toml(metadata_path)
     gradle_props = _read_toml(root / "gradle.properties")
-    prop_text = (root / "gradle.properties").read_text(encoding="utf-8", errors="replace") if (root / "gradle.properties").is_file() else ""
-    build_gradle = (root / "build.gradle").read_text(encoding="utf-8", errors="replace") if (root / "build.gradle").is_file() else ""
-    build_gradle_kts = (root / "build.gradle.kts").read_text(encoding="utf-8", errors="replace") if (root / "build.gradle.kts").is_file() else ""
+    prop_text = _project_text(root / "gradle.properties")
+    build_gradle = _project_text(root / "build.gradle")
+    build_gradle_kts = _project_text(root / "build.gradle.kts")
     gradle_text = build_gradle + "\n" + build_gradle_kts
     if fabric_path.is_file():
         loader = "Fabric"
@@ -255,7 +263,7 @@ def inspect_project(root: Path) -> dict[str, Any]:
         add_command("Build", "make")
         add_command("Test", "make test")
     config_text = "\n".join(
-        (root / name).read_text(encoding="utf-8", errors="ignore")
+        _project_text(root / name)
         for name in ("requirements.txt", "pyproject.toml", "package.json", "build.gradle", "build.gradle.kts")
         if (root / name).is_file()
     )
@@ -263,7 +271,7 @@ def inspect_project(root: Path) -> dict[str, Any]:
         frameworks.append("Qt")
     if "spring-boot" in config_text.casefold():
         frameworks.append("Spring Boot")
-    if "usewpf" in "\n".join((root / path.name).read_text(encoding="utf-8", errors="ignore") for path in root.glob("*.csproj")).casefold():
+    if "usewpf" in "\n".join(_project_text(path) for path in root.glob("*.csproj")).casefold():
         frameworks.append("WPF")
     if minecraft:
         kind = "minecraft"
@@ -280,7 +288,7 @@ def inspect_project(root: Path) -> dict[str, Any]:
     instructions = ""
     for name in ("GD_ASSISTANT.md", "AGENTS.md"):
         path = root / name
-        if path.is_file():
+        if path.is_file() and not path.is_symlink():
             instructions += f"\nProject instructions from {name}:\n{path.read_text(encoding='utf-8', errors='replace')[:12000]}\n"
 
     language_counts: dict[str, int] = {}

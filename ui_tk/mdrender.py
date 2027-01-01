@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import tkinter as tk
 from typing import Any
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
@@ -48,11 +47,11 @@ def insert_mentions(widget: Any, text: str, base_tag: str = "") -> None:
     position = 0
     for match in MENTION_RE.finditer(text):
         if match.start() > position:
-            widget.insert(tk.END, text[position:match.start()], base_tag or ())
-        widget.insert(tk.END, match.group(0), (base_tag, "md_mention") if base_tag else "md_mention")
+            widget.insert("end", text[position:match.start()], base_tag or ())
+        widget.insert("end", match.group(0), (base_tag, "md_mention") if base_tag else "md_mention")
         position = match.end()
     if position < len(text):
-        widget.insert(tk.END, text[position:], base_tag or ())
+        widget.insert("end", text[position:], base_tag or ())
 
 
 def insert_markdown(widget: Any, text: str, base_tag: str = "", index: Any = None) -> None:
@@ -68,7 +67,7 @@ def insert_markdown(widget: Any, text: str, base_tag: str = "", index: Any = Non
             tags = md_tag
         elif base_tag:
             tags = base_tag
-        widget.insert(index if index is not None else tk.END, chunk, tags)
+        widget.insert(index if index is not None else "end", chunk, tags)
 
     def emit_inline(source: str) -> None:
         position = 0

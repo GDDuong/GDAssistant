@@ -106,7 +106,7 @@ class SkillTests(unittest.TestCase):
         captured = []
         real_send = app.send_message_with_tools
 
-        def fake_send(client, model, config, history, on_text=None, stop_event=None):
+        def fake_send(client, model, config, history, on_text=None, stop_event=None, on_usage=None):
             captured.append(config.system_instruction)
             return "ok"
 

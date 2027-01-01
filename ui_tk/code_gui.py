@@ -1375,7 +1375,6 @@ class CodeAgentGUI:
         self.root.geometry("1280x800")
         self.root.minsize(980, 600)
         self.root.configure(bg=get_theme(theme, accent_color)["background"])
-        messagebox.showwarning(get_text("mode_code", lang), get_text("code_wip_warning", lang), parent=self.root)
         self.panel = CodeAgentPanel(self.root, client, model=model, start_dir=start_dir, theme=theme, debug=debug, lang=lang, settings=settings, accent_color=accent_color)
         self.panel.pack(fill=tk.BOTH, expand=True)
         self.panel.bind("<<CodeSettings>>", lambda _e: self._open_settings())

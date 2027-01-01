@@ -2,7 +2,7 @@
 
 GD Assistant is a Windows desktop assistant for text and voice conversations with Gemini. Ask about a file, get help with what’s on screen or run a supported desktop action.
 
-**[Download v0.7.1-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.1-BETA/GD_Assistant-v0.7.1-BETA.exe)** · [Release notes](CHANGELOG.md) · [Qt source](https://github.com/GDDuong/GDAssistant/tree/qt)
+**[Download v0.7.1-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.1-BETA/GD_Assistant-v0.7.1-BETA.exe)** · [Release notes](CHANGELOG.md) · [Source on main](https://github.com/GDDuong/GDAssistant/tree/main)
 
 ## Get started
 
@@ -21,91 +21,47 @@ GD Assistant is a Windows desktop assistant for text and voice conversations wit
 
 **Code Mode is WIP.** Development is paused. Use a disposable project copy for the GUI or CLI.
 
-## Which source should I use?
-
-The **[Qt README](https://github.com/GDDuong/GDAssistant/blob/qt/README.md)** covers current settings, tools, source installation and builds. To reproduce the published beta, check out the [v0.7.1-BETA tag](https://github.com/GDDuong/GDAssistant/tree/v0.7.1-BETA).
-
-The rest of this page documents the **legacy v0.6.2-BETA source on main**. Its build commands produce the older desktop.
-
----
-
-## Highlights
+## Everyday features
 
 - **Chat Mode** — a desktop chat interface with optional voice input and spoken replies.
 - **Wake word** — say your summoning sentence (default "hey assistant") to start a hands-free voice conversation.
 - **Code Mode (WIP)** — the desktop and terminal interfaces remain available for testing. Development is paused while we focus on Chat Mode.
-- **Skills** — portable `SKILL.md` instruction packs: create them, allow them per chat, or invoke one for a single message with `@skill-name`.
-- **Chat history** — saved conversations in a collapsible sidebar for both modes, grouped under their project in Code Mode.
+- **Chat history** — saved conversations in a collapsible sidebar for both modes, archived or reopened anytime.
 - **Live streaming** — replies appear token-by-token with a Stop button; typed replies render markdown while voice replies stay plain.
 - **File attachments** — a **+** button next to the text box inserts one or more files into your next message in both Chat and Code Mode; text and Office documents (Word/Excel/PowerPoint) are quoted in full while images/PDFs are sent for the model to see.
-- **Themes & accent color** — Light or Dark appearance with a customizable accent from presets, the color picker, or a hex value.
+- **Light, Dark and OLED themes** — choose the appearance you prefer in Settings.
 - **Flexible Gemini models** — let Chat and Code Mode share one model, or configure a different model for each.
 - **Local memory** — save and retrieve preferences or facts between sessions.
-- **Controlled desktop tools** — approved app launching, window and clipboard control, timers, media and volume, web search, screenshots, and more.
+- **Controlled desktop tools** — approved app launching, system information, screenshots, file search, and more.
 
 ## Interface & Modes
 
 ### Chat Mode
 
-The default Windows interface includes a conversation view, text input, a voice button, Settings, and a Mode menu for switching to Code Mode. It can remain available from the Windows system tray. Use **Skills** beside the input to allow portable `SKILL.md` instruction packs or create your own; allowed skills persist per chat and never expand tool permissions, and typing `@` in the input lists them.
+The default Windows interface includes a conversation view, text input, a voice button, Settings, and a Mode menu for switching to Code Mode. It can remain available from the Windows system tray.
 
 ### Code Mode (WIP)
 
 > Use a disposable copy of your project. Code Mode can lose changes. The desktop app and terminal display a warning when you enter this mode.
 
-Code Mode is a lightweight project-aware coding environment. Select **Mode → Code**, create a project by choosing any file inside its folder, and describe a task in natural language. The agent can inspect the project, create a visible plan, edit multiple files, run builds/tests, investigate real failures, and verify its changes. Each project keeps its own permission mode, so changing it in one project does not affect the others.
+Code Mode is a workspace-focused coding assistant. In the GUI, select **Mode → Code**. The agent can inspect project files, make precise edits, create files, search code, and run development commands from the selected workspace.
 
-The history sidebar groups multiple chats under each project, with rename/archive/delete controls and shared workspace/reference folders. You can also start a standalone Code chat without a project; it uses the configurable default workspace (Documents by default).
-
-The interface includes:
-
-- **Project Explorer** with folder tree, filename search, recent files, and project switching.
-- **Editor** with line numbers, lightweight syntax highlighting, safe save, and revert.
-- **Changes** with unified diffs, per-change accept/reject, and undo that refuses to overwrite external edits.
-- **Terminal dock** with live stdout/stderr, exit status, Stop, multiple sessions, timeouts, permission checks, and a collapse control; workspace and terminal tabs include hover descriptions.
-- **Plan / Overview / Agent Activity** showing progress, detected tooling, commands, files, and errors.
-- **Skills** for allowing project/user `SKILL.md` packs, creating new ones without leaving Code Mode, and invoking one with `@skill-name` for a single message.
-- **Checkpoints** so `/continue` can resume interrupted work.
-
-Code Mode is language-agnostic. It detects common Python, Node, Java/Gradle/Maven, Rust, Go, .NET, C/C++, CMake, Flutter, PHP, Ruby, and other projects from their real manifests and files.
-
-#### Minecraft mod development
-
-Opening a Fabric, Forge, NeoForge, or Quilt project produces a verified profile with Minecraft version, loader, Java toolchain, mappings, mod ID, dependencies, entrypoints, and source/resource directories. These commands perform real actions:
-
-```text
-/mod-info       Show the detected mod profile
-/mod-build      Run the detected Gradle build task
-/mod-test       Run the detected Gradle test task
-/mod-run        Run the detected development client
-/mod-debug      Investigate a mod error and rebuild
-/mod-deps       Inspect declared dependencies
-/mod-mappings   Inspect mappings and versions
-/mod-audit      Check metadata and compatibility
-```
-
-#### Slash commands
-
-```text
-/plan <request>   Create a visible implementation plan
-/status           Show workspace, plan, modified files, and terminals
-/context          Show project detection and index summary
-/continue         Resume the latest interrupted checkpoint
-/explain <scope>  Explain code read-only
-/review <scope>   Review code read-only
-/audit <scope>    Audit the project read-only
-/refactor <scope> Refactor and verify
-/debug <scope>    Investigate, fix, and verify errors
-/stop             Stop the agent and running terminal processes
-```
-
-For a terminal-oriented workflow:
+For a terminal-oriented workflow, start Code CLI:
 
 ```powershell
-python main.py --code --workspace "C:\path\to\project"
+python main.py --code
 ```
 
-> **Safety:** model tools are restricted to the selected workspace and optional read-only reference directories. Sensitive files such as `.env`, private keys, and credential files are blocked from model tools. File changes are snapshotted before overwriting. Supervised mode asks before every write/command; Project Autonomous allows routine project work but asks for destructive or privileged operations. GD Assistant never commits, pushes, or elevates privileges without explicit authorization.
+Useful Code CLI commands:
+
+```text
+/cd <path>                   Change the active workspace
+/status                      Show the current workspace and model
+/model <Gemini model name>   Change the active model for this CLI session
+/exit                        Leave Code CLI
+```
+
+> **Important:** Code Mode can edit files and run development commands inside its chosen workspace. Only use it with projects and folders you trust.
 
 ### Other launch options
 
@@ -138,9 +94,8 @@ In **File → Settings**, you can:
 - Select a common Gemini model or type a custom model name.
 - Choose whether Chat and Code Mode use the same model.
 - Set a separate Code model when shared models are turned off.
-- Choose **Dark** or **Light** appearance and an accent color.
+- Choose **Dark**, **Light** or **OLED** appearance.
 - Set the global hotkey, language, and assistant personality.
-- Configure **Code Mode** project defaults, permission mode, iteration/time limits, ignored directories, indexing, checkpoint retention, dependency installation, terminal behavior, and editor preferences.
 
 The Code CLI can also temporarily switch models with `/model <name>` without changing your saved settings.
 
@@ -150,16 +105,11 @@ Chat Mode exposes a controlled list of local tools rather than unrestricted PC a
 
 | Tool | Purpose |
 | --- | --- |
-| `open_app` / `close_app` | Opens an approved Windows or configured custom app; closes an approved app after confirmation. |
+| `open_app` | Opens an approved Windows app or configured custom app. |
+| `close_app` | Closes an approved app after confirmation. |
 | `open_file` | Opens a local file or folder with Windows. |
-| `read_local_file` / `write_local_file` | Reads or writes text files inside your user folder. |
+| `get_system_stats` | Reports CPU, memory, and disk usage. |
 | `search_files` | Searches file names in the user folder. |
-| `get_system_stats` / `get_battery_status` | Reports CPU, memory, disk, and battery level. |
-| `list_windows` / `focus_window` / `get_active_window` / `minimize_all` | Lists, focuses, and identifies open windows. |
-| `set_timer` / `cancel_timer` | Starts and cancels local countdowns. |
-| `get_clipboard` / `set_clipboard` | Reads and writes clipboard text. |
-| `media_control` | Plays/pauses and skips music and adjusts system volume. |
-| `search_web` | Searches the web and reads back the top result. |
 | `open_url` | Opens an `http` or `https` link in the default browser. |
 | `get_current_time` | Returns the local date and time. |
 | `remember_info` / `forget_info` / `get_all_memory` | Manage local persistent memory. |
@@ -192,7 +142,7 @@ This includes:
 
 ```text
 api.json       Gemini API key
-config.json    Models, theme, accent color, language, hotkey, microphone, and personality
+config.json    Models, theme, language, hotkey, microphone, and personality
 memory.json    Persistent assistant memory
 history\       Saved chat and code conversations (one JSON file each)
 ```
@@ -210,7 +160,7 @@ The environment variable takes priority. Never commit `api.json` or share your A
 ### Requirements
 
 - Windows
-- Python 3.10 or later
+- Python 3.10 or later (developed/tested on **3.14.7**)
 - A Gemini API key
 
 Install dependencies:
@@ -229,69 +179,21 @@ python main.py
 
 The first launch opens the setup wizard to pick your theme, enter your Gemini API key with Chat and Code models, then choose your microphone, hotkey, and personality.
 
-## Building the releases
+## Building the executable
 
-This release ships as a portable Windows EXE built with PyInstaller. You can also build offline and web installers with [Inno Setup](https://jrsoftware.org/isinfo.php).
-
-### 1. Portable exe
+Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.2-BETA.spec
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7.1-BETA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.6.2-BETA.exe
+dist\GD_Assistant-v0.7.1-BETA.exe
 ```
 
-### 2. Offline installer
+## Development
 
-Build the folder package first, then wrap it with Inno Setup (`iscc` is installed with Inno Setup, add it to `PATH` or use its full path):
-
-```powershell
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.6.2-BETA-Setup.spec
-iscc installer\GD_Assistant-v0.6.2-BETA.iss
-```
-
-The finished installer is created at:
-
-```text
-installer\Output\GD_Assistant-v0.6.2-BETA-Setup.exe
-```
-
-### 3. Web installer
-
-A small downloader that fetches the portable exe from the GitHub Release at install time, so upload `dist\GD_Assistant-v0.6.2-BETA.exe` to the release first, then build with its SHA-256 baked in for integrity checking:
-
-```powershell
-powershell -Command "(Get-FileHash 'dist\GD_Assistant-v0.6.2-BETA.exe' -Algorithm SHA256).Hash"
-iscc /DPortableSHA256=<hash-from-above> installer\GD_Assistant-v0.6.2-BETA-Web.iss
-```
-
-The finished installer is created at:
-
-```text
-installer\Output\GD_Assistant-v0.6.2-BETA-WebSetup.exe
-```
-
-## Tests
-
-Run the test scripts in separate processes. The UI tests need a Windows desktop and Tk.
-
-```powershell
-python test_chat_reliability.py
-python test_config_smoke.py
-python test_code_mode.py
-python test_skills.py
-```
-
-The Code Mode suite uses temporary projects for workspace-boundary, snapshot/undo, terminal, project-detection, Minecraft-profile, agent-loop, checkpoint, and IDE smoke checks. The skill suite covers portable skill discovery, creation, agent injection, project chat grouping, and default workspace/permission labels.
-
-## Project Status
-
-**Legacy main version:** `v0.6.2-BETA`
-
-GD Assistant is an active beta project on the road to v1.0. Features, supported Gemini models, local tools, and safety rules may evolve as the project is tested and improved.
-
-See [CHANGELOG.md](CHANGELOG.md) for v0.6.2-BETA release notes.
+Qt (PySide6) is the default desktop on `main`. The Windows package still includes Tcl/Tk for compatibility. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
