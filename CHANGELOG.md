@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Pin and unpin chats from the sidebar menu. Pinned chats stay above other matches.
+
 - **Search conversations** by title or saved message in the Chat sidebar. Ctrl+K opens search even when the sidebar is collapsed. Enter opens the selected match and Esc clears the query. Enable Show archived to include archived chats.
 - **Startup** defaults to New Chat without saving an empty conversation. Under Settings → Technical, choose Last Opened to restore the selected Chat or Code conversation, or New Chat (Code Mode · WIP) to start a fresh Code conversation. Missing or archived history falls back to Home. Explicit Code launch flags still take priority.
 - **Activity** shows when Chat is waiting for Gemini, calling a tool, sending results or writing a response. Open Tool calls for the latest request’s tool names, outcomes and elapsed times. These details stay in memory during the session and exclude arguments and returned content.

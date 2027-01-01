@@ -1566,7 +1566,7 @@ def launch_chat_ui(
 
     def sidebar_rows() -> list[dict[str, Any]]:
         suffix = get_text("sidebar_archived_suffix", lang)
-        return [dict(row, label=row["title"] + (suffix if row["status"] == "archived" else ""))
+        return [dict(row, label=("★ " if row["pinned"] else "") + row["title"] + (suffix if row["status"] == "archived" else ""))
                 for row in store.chat_rows(sidebar_archived)]
 
     def push_sidebar_rows() -> None:
@@ -2253,6 +2253,12 @@ def launch_chat_ui(
             conv_id, title = payload
             store.rename_conversation(str(conv_id), str(title))
             push_sidebar_rows()
+        elif op == "sidebar_pin":
+            conv = store.load_conversation(str(payload))
+            if conv and conv.get("type") == "chat":
+                conv["pinned"] = not conv.get("pinned", False)
+                store.save_conversation(conv)
+                push_sidebar_rows()
         elif op == "sidebar_status":
             conv_id, status_value = payload
             store.set_status(str(conv_id), str(status_value))

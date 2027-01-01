@@ -576,6 +576,7 @@ class ChatSidebar(QWidget):
     dialogs run on the Qt thread and belong to the visible sidebar.
     """
 
+    pinRequested = Signal(str)
     openRequested = Signal(object)
     newRequested = Signal()
     renameRequested = Signal(str, str)
@@ -774,6 +775,9 @@ class ChatSidebar(QWidget):
         menu = PopupMenu(self._palette, animate=not self._reduced_motion)
         menu.addAction(get_text("ctx_open", self._lang)).triggered.connect(
             lambda _checked=False: self.openRequested.emit(conv_id)
+        )
+        menu.addAction(get_text("unpin" if row.get("pinned") else "pin", self._lang)).triggered.connect(
+            lambda: self.pinRequested.emit(conv_id)
         )
         menu.addAction(get_text("ctx_rename", self._lang)).triggered.connect(
             lambda _checked=False: self._rename(row)
@@ -982,6 +986,7 @@ class ChatWindow(QWidget):
         body = QHBoxLayout()
         body.setSpacing(12)
         self.sidebar = ChatSidebar(self._palette, self._lang, self._reduced_motion)
+        self.sidebar.pinRequested.connect(lambda key: self.event.emit("sidebar_pin", key))
         self.sidebar.openRequested.connect(lambda conv_id: self.event.emit("sidebar_open", conv_id))
         self.sidebar.newRequested.connect(lambda: self.event.emit("sidebar_new", None))
         self.sidebar.renameRequested.connect(

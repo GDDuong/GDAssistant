@@ -58,7 +58,7 @@ class ConversationStore:
                             title = str(conv.get("title") or "...")
                             messages = conv.get("messages") or []
                             body = "\n".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
-                            row = {"id": conv["id"], "title": title, "status": conv.get("status", "active"),
+                            row = {"id": conv["id"], "pinned": bool(conv.get("pinned")), "title": title, "status": conv.get("status", "active"),
                                    "updated_at": str(conv.get("updated_at", "")),
                                    "search": (title + "\n" + body).casefold()}
                     index[entry.name] = (stamp, row)
@@ -67,7 +67,7 @@ class ConversationStore:
                 except (OSError, TypeError):
                     continue
         self._chat_index = index
-        return sorted(rows, key=lambda row: row["updated_at"], reverse=True)
+        return sorted(rows, key=lambda row: (row["pinned"], row["updated_at"]), reverse=True)
 
     def list_conversations(self, kind: str, include_archived: bool = False) -> list[dict[str, Any]]:
         """Return conversations of one kind, newest activity first."""

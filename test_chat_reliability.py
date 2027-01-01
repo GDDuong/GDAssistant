@@ -222,6 +222,16 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_pins_persist_and_sort_first(self):
+        a = self.store.create_conversation("chat", "Chat A")
+        b = self.store.create_conversation("chat", "Chat B")
+        self.event("sidebar_pin", b["id"])
+        self.store.append_message(a["id"], "user", "updated")
+        self.assertEqual(ConversationStore(self.store.dir_path).chat_rows()[0]["id"], b["id"])
+        self.assertTrue(self.window.sidebar.list.item(0).text().startswith("★"))
+        self.event("sidebar_pin", b["id"])
+        self.assertFalse(self.store.load_conversation(b["id"])["pinned"])
+
     def test_search_titles_messages_archive_and_refresh(self):
         first = self.store.create_conversation("chat", "Travel")
         self.store.append_message(first["id"], "assistant", "Đà Nẵng")
