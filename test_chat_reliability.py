@@ -309,6 +309,15 @@ class ChatWindowTests(unittest.TestCase):
         self.assertEqual(saved["title"], "renamed")
         self.assertEqual(saved["skills"], ["user:sample"])
 
+    def test_chat_file_menu_opens_settings(self):
+        self.event("menu", {"kind": "file", "rects": {}})
+        items = self.ui.show_menu.call_args.args[0]
+        self.assertEqual(items[0]["label"], main.get_text("menu_settings", "en"))
+        self.assertEqual(items[1]["label"], main.get_text("skills_title", "en"))
+        with patch.object(main, "get_api_key", return_value="dummy"), patch("gd_core.voice.get_input_devices", return_value=[]):
+            self.ui.on_menu_trigger.call_args.args[0](0)
+            self.ui.open_settings.assert_called_once()
+
     def test_failed_voice_hotkey_save_preserves_working_binding(self):
         previous = {"voice": {"keys": "ctrl+alt+9", "handle": "old", "callback": lambda: None}}
         with patch.object(main, "get_api_key", return_value="dummy"), patch("gd_core.voice.get_input_devices", return_value=[]), \
@@ -380,6 +389,74 @@ class ChatWindowTests(unittest.TestCase):
         self.submit("unrelated")
         self.assertNotIn("private-sentinel", str(self.stream.call_args.kwargs["contents"]))
 
+    def test_parallel_chats_keep_drafts_and_stream_separate(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        self.event("send", "first question")
+        first = self.thread.call_args.kwargs
+        a = self.store.list_conversations("chat")[0]["id"]
+        box = self.window.input_box
+        self.assertTrue(box.isEnabled())
+        QTest.keyClicks(box, "follow up")
+        QTest.keyClick(box, Qt.Key_Return)
+        self.assertEqual(box.toPlainText(), "follow up\n")
+        self.event("sidebar_new", None)
+        self.assertFalse(self.window._stop_mode)
+        self.assertEqual(box.toPlainText(), "")
+        self.event("send", "second question")
+        second = self.thread.call_args.kwargs
+        b = next(c["id"] for c in self.store.list_conversations("chat") if c["id"] != a)
+        box.setPlainText("draft B")
+
+        def chunks():
+            yield response(types.Part(text="alpha"))
+            self.assertNotIn("alpha", self.window.transcript.toPlainText())
+            self.event("sidebar_open", a)
+            self.assertIn("alpha", self.window.transcript.toPlainText())
+            self.assertEqual(box.toPlainText(), "follow up\n")
+            yield response(types.Part(text=" beta"))
+            self.assertIn("alpha beta", self.window.transcript.toPlainText())
+            self.assertTrue(self.window._stop_mode)
+            self.event("sidebar_open", b)
+
+        self.stream.return_value = chunks()
+        first["target"](*first["args"])
+        self.assertTrue(self.window._stop_mode)
+        self.assertEqual(box.toPlainText(), "draft B")
+        self.assertNotIn("alpha", self.window.transcript.toPlainText())
+        self.stream.return_value = [response(types.Part(text="other answer"))]
+        second["target"](*second["args"])
+        self.assertFalse(self.window._stop_mode)
+        self.assertEqual(box.toPlainText(), "draft B")
+        self.assertEqual(self.store.load_conversation(a)["messages"][-1]["content"], "alpha beta")
+        self.assertEqual(self.store.load_conversation(b)["messages"][-1]["content"], "other answer")
+
+    def test_deleting_inflight_chat_discards_late_chunks(self):
+        def chunks():
+            yield response(types.Part(text="partial"))
+            conv, = self.store.list_conversations("chat")
+            self.event("sidebar_delete", conv["id"])
+            yield response(types.Part(text="late"))
+        self.stream.return_value = chunks()
+        self.submit("delete this")
+        self.assertEqual(self.store.list_conversations("chat"), [])
+        self.assertFalse(self.window._stop_mode)
+        self.assertEqual(self.window.transcript.toPlainText(), "")
+
+    def test_stop_only_affects_the_visible_chat(self):
+        self.event("send", "first")
+        first = self.thread.call_args.kwargs
+        self.event("sidebar_new", None)
+        self.event("send", "second")
+        second = self.thread.call_args.kwargs
+        self.window.send_button.click()
+        self.assertFalse(first["args"][1].stop.is_set())
+        self.assertTrue(second["args"][1].stop.is_set())
+        second["target"](*second["args"])
+        self.assertFalse(self.window._stop_mode)
+        first["target"](*first["args"])
+        self.assertNotIn("first answer", self.window.transcript.toPlainText())
+
     def test_switch_during_stream_keeps_reply_in_original_chat(self):
         other = self.store.create_conversation("chat", title="other")
 
@@ -391,7 +468,7 @@ class ChatWindowTests(unittest.TestCase):
 
         self.stream.return_value = chunks()
         self.submit("first")
-        self.assertFalse(any(c.args[0] in ("stream_finish", "stream_replace") for c in self.ui.chat_op.call_args_list))
+        self.assertFalse(any(c.args[0] in ("stream_finish", "stream_replace", "stream_delta") for c in self.ui.chat_op.call_args_list))
         self.assertNotIn("private", self.window.transcript.toPlainText())
         self.assertEqual(self.store.load_conversation(other["id"])["messages"], [])
         original = next(c for c in self.store.list_conversations("chat") if c["id"] != other["id"])
@@ -424,7 +501,9 @@ class ChatWindowTests(unittest.TestCase):
         self.stream.return_value = [response(types.Part(text="ok"))]
         self.submit("third")
         sent = self.stream.call_args.kwargs["contents"]
-        self.assertEqual([c.parts[0].text for c in sent].count("late reply"), 1)
+        # Resuming the worker preserves the original provider chunk boundaries.
+        replies = ["".join(p.text or "" for p in c.parts) for c in sent if c.role == "model"]
+        self.assertEqual(replies.count("late reply"), 1)
 
     def test_stop_button_during_stream_cancels_tool(self):
         def chunks():

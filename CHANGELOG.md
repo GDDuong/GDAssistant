@@ -4,9 +4,28 @@ All notable changes to GD Assistant are documented here.
 
 ## Unreleased
 
+### New in the v0.7.2-BETA preview
+
+- Draft the next prompt while Chat replies. Enter adds a line during generation. Stop remains available until the request ends, then Send returns. Drafts stay unsent until you submit them.
+- Run text requests in different chats at once. Return to a running chat to see its partial response.
+
+### Bug fixes
+
+- Fixed streaming updates that could be skipped on short replies. Chat displays text as Gemini sends it and formats Markdown when the reply finishes.
+- Fixed Stop and the disabled composer following you between conversations. Stop now affects only the selected chat. Deleting a running conversation cancels its request.
+- Fixed the Home screen flashing between conversations and stale transitions after rapid switching.
+
+- Web links in Chat replies now open in the default browser, including after a theme change. Local files and other URL schemes stay blocked.
+- Restored Settings in the Chat File menu alongside Skills.
+
 ### Changes
 
-- Qt is now the default desktop when running from `main`. The application matches v0.7.1-BETA. The older beta installer recipes remain available for reference.
+- The Settings gear stays at the bottom left when the conversation list collapses.
+- The gear turns on hover and three dots animate while Chat is working. Both respect reduced motion.
+
+- User messages have tighter padding and a subtle tint from your accent color.
+- Added short transitions when opening Chat, switching conversations and navigating Settings. Reduced motion disables these transitions.
+- Qt is now the default desktop when running from `main`. The older beta installer recipes remain available for reference.
 
 <!-- Release checklist for every version
 Compare the full diff with the previous release on the same channel and review the QA results.

@@ -34,6 +34,76 @@ class ChatUiTests(unittest.TestCase):
         self.app.processEvents()
         return w
 
+    def test_browser_links_survive_stream_and_theme_change(self):
+        from PySide6.QtCore import QUrl
+        w = self.chat()
+        text = "[Docs](https://example.org/start?q=1) and https://example.com"
+        w.apply_op("stream_begin")
+        w.apply_op("stream_finish", {"text": text, "markdown": True})
+        w._apply_palette(get_theme("light"))
+        self.app.processEvents()
+        with patch("ui_qt.chat_window.QDesktopServices.openUrl") as launch:
+            for label, target in [("Docs", "https://example.org/start?q=1"),
+                                  ("example.com", "https://example.com")]:
+                cursor = w.transcript.document().find(label)
+                self.assertFalse(cursor.isNull())
+                cursor.setPosition(cursor.selectionStart() + 1)
+                point = w.transcript.cursorRect(cursor).center()
+                self.assertEqual(w.transcript.anchorAt(point), target)
+                QTest.mouseClick(w.transcript.viewport(), Qt.LeftButton, pos=point)
+                launch.assert_called_once_with(QUrl(target))
+                launch.reset_mock()
+            for url in ("file:///C:/example.txt", "javascript:void(0)", "relative/path"):
+                w.transcript.anchorClicked.emit(QUrl(url))
+            launch.assert_not_called()
+
+    def test_gear_pinned_and_reply_motion(self):
+        from PySide6.QtCore import QAbstractAnimation
+        w = self.chat()
+        events = []
+        w.event.connect(lambda *args: events.append(args))
+        gear = w.settings_button
+        initial = gear.mapTo(w, gear.rect().center())
+        for _ in range(2):
+            w.sidebar.toggle()
+            self.app.processEvents()
+            self.assertTrue(gear.isVisible())
+            self.assertEqual(gear.mapTo(w, gear.rect().center()), initial)
+            QTest.mouseClick(gear, Qt.LeftButton)
+        self.assertEqual(events.count(("settings_open", None)), 2)
+        w.apply_op("send_mode", {"stop": True})
+        self.assertTrue(w.reply_activity.isVisible())
+        self.assertEqual(w.reply_activity.wave.state(), QAbstractAnimation.Stopped)
+        w.apply_op("send_mode", {"stop": False})
+        self.assertTrue(w.reply_activity.isHidden())
+        moving = ChatWindow(get_theme("dark"), "en", reduced_motion=False)
+        self.addCleanup(moving.deleteLater)
+        moving.setAttribute(Qt.WA_DontShowOnScreen)
+        moving.show()
+        moving.apply_op("send_mode", {"stop": True})
+        self.assertEqual(moving.reply_activity.wave.state(), QAbstractAnimation.Running)
+        moving.hide()
+        self.assertEqual(moving.reply_activity.wave.state(), QAbstractAnimation.Stopped)
+
+    def test_rapid_switch_ends_on_selected_transcript(self):
+        from PySide6.QtCore import QAbstractAnimation
+        w = ChatWindow(get_theme("dark"), "en", reduced_motion=False)
+        self.addCleanup(w.deleteLater)
+        w.setAttribute(Qt.WA_DontShowOnScreen)
+        w.show()
+        w.apply_op("append", {"speaker": "You", "text": "first"})
+        for i in range(4):
+            w.apply_op("clear")
+            w.apply_op("clear", {"conversation": True})
+            w.apply_op("append", {"speaker": "GD", "text": f"reply {i}"})
+            self.assertIs(w._content_stack.currentWidget(), w.chat_page)
+            self.assertEqual(w._page_anim.state(), QAbstractAnimation.Stopped)
+            QTest.qWait(15)
+        QTest.qWait(300)
+        self.assertEqual(w.transcript.toPlainText().strip(), "reply 3")
+        self.assertEqual(w._page_effect.opacity(), 1.0)
+        self.assertIs(w.composer.parent(), w.chat_composer_slot)
+
     def test_home_and_conversation_controls_fit(self):
         for lang in ("en", "vi"):
             for theme in ("light", "dark", "oled"):

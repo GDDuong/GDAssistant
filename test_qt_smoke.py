@@ -338,7 +338,7 @@ def test_chat_bubble_widths():
     ]
     widths = [table.format().width().rawValue() for table in tables]
     assert len(widths) == 3
-    assert widths[0] == 128
+    assert widths[0] == max(60, window.transcript.fontMetrics().horizontalAdvance("Hi") + 38)
     assert widths[0] < widths[1] < widths[2]
     assert widths[2] <= window.transcript.viewport().width()
     assert tables[2].cellAt(1, 1).firstCursorPosition().block().layout().lineCount() > 1
@@ -673,7 +673,9 @@ def test_chat_skills_and_mentions():
     constraints = tables[0].format().columnWidthConstraints()
     assert all(item.type() == QTextLength.FixedLength for item in constraints)
     assert sum(item.rawValue() for item in constraints) == width.rawValue()
-    assert tables[0].cellAt(1, 1).format().background().color() == QColor(get_theme("dark")["button"])
+    bubble = tables[0].cellAt(1, 1).format().background().color()
+    assert bubble == window._bubble_bg
+    assert bubble.blue() > bubble.red(), "default dark bubbles should carry the blue accent"
     outer_inner = {
         (0, 0): ((0, 0), (13, 13)),
         (0, 2): ((13, 0), (0, 13)),
@@ -710,9 +712,9 @@ def test_chat_skills_and_mentions():
     assert not window._skill_completer.popup().isVisible(), "mentions inside words must not trigger"
 
     window.apply_op("palette", {"palette": get_theme("light")})
-    assert tables[0].cellAt(1, 1).format().background().color() == QColor(
-        get_theme("light")["button_active"]
-    ), "bubble restyling must keep light mode readable"
+    light_bubble = tables[0].cellAt(1, 1).format().background().color()
+    assert light_bubble == window._bubble_bg
+    assert light_bubble.lightness() > 190 and light_bubble != bubble, "bubble must adapt to Light"
     window.close()
     print("OK  Qt @ autocomplete + skills event + blue mention formatting")
 
@@ -819,7 +821,8 @@ def test_chat_motion_tracking():
     # the sidebar used to centre the lone handle (it slid from x=4 toward the
     # bar's middle). Every sampled width must keep it at the left edge.
     sidebar._content.setVisible(False)
-    for width in range(216, 23, -12):
+    from ui_qt.chat_window import RAIL_W, SIDEBAR_W
+    for width in range(SIDEBAR_W, RAIL_W - 1, -8):
         sidebar.setFixedWidth(width)
         app.processEvents()
         assert handle.x() == 4, ("handle drifted mid-collapse", width, handle.x())
@@ -833,14 +836,14 @@ def test_chat_motion_tracking():
     changes: list[float] = []
     last_width = None
     deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and sidebar.width() != 24:
+    while time.monotonic() < deadline and sidebar.width() != RAIL_W:
         app.processEvents()
         assert handle.x() == 4, ("handle drifted during live collapse", handle.x())
         if sidebar.width() != last_width:
             changes.append(time.monotonic())
             last_width = sidebar.width()
         time.sleep(0.002)
-    assert sidebar.width() == 24, sidebar.width()
+    assert sidebar.width() == RAIL_W, sidebar.width()
     assert len(changes) >= 5, ("collapse should be sampled mid-flight", len(changes))
     deltas = [b - a for a, b in zip(changes, changes[1:])]
     mean_delta = sum(deltas) / len(deltas)

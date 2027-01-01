@@ -162,7 +162,7 @@ class QtUiService:
         if self._settings_window is not None:
             self._settings_window.close()
             self._settings_window.deleteLater()
-        window = SettingsWindow(values, palette, lang)
+        window = SettingsWindow(values, palette, lang, reduced_motion=self._reduced_motion)
         window.setAttribute(Qt.WA_DeleteOnClose)
         window.saved.connect(self._settings_saved)
         window.destroyed.connect(lambda: self._forget_settings_window(window))

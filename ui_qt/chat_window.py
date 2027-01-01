@@ -41,6 +41,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QDesktopServices,
     QFont,
     QPainter,
     QPainterPath,
@@ -107,7 +108,7 @@ PAGE_FADE_MS = 240
 DEFAULT_SIZE = (840, 620)
 MIN_SIZE = (660, 480)
 SIDEBAR_W = 216
-RAIL_W = 24
+RAIL_W = 40
 CHIP_MAX_CHARS = 26
 MENTION_RE = re.compile(r"(?<!\w)@[A-Za-z0-9][A-Za-z0-9_.-]*")
 SKILL_TOKEN_RE = re.compile(r"(?<!\S)@([A-Za-z0-9_.-]*)$")
@@ -255,8 +256,7 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
         color: {palette["muted"]};
         border: none;
         border-radius: 8px;
-        padding: 5px 9px;
-        font-size: 9pt;
+        padding: 0;
     }}
     QPushButton#settingsButton:hover {{
         background: {_rgba(foreground, 20)};
@@ -482,6 +482,77 @@ class HeaderBar(QWidget):
             super().mouseDoubleClickEvent(event)
 
 
+class SettingsGear(QPushButton):
+    """A persistent rail button with a small turn on hover."""
+
+    def __init__(self, lang, reduced_motion):
+        super().__init__()
+        self.setObjectName("settingsButton")
+        self.setFixedSize(32, 32)
+        self.setAccessibleName(get_text("menu_settings", lang))
+        self.setToolTip(self.accessibleName())
+        self.setCursor(Qt.PointingHandCursor)
+        self.turn = QVariantAnimation(self)
+        self.turn.setDuration(0 if reduced_motion else 210)
+        self.turn.setStartValue(0.0)
+        self.turn.setEndValue(45.0)
+        self.turn.setEasingCurve(QEasingCurve.OutCubic)
+        self.turn.valueChanged.connect(lambda _: self.update())
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.turn.setDirection(QAbstractAnimation.Forward)
+        self.turn.start()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.turn.setDirection(QAbstractAnimation.Backward)
+        self.turn.start()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(self.palette().buttonText().color())
+        painter.translate(16, 16)
+        painter.rotate(self.turn.currentValue())
+        painter.setFont(QFont("Segoe MDL2 Assets", 13))
+        painter.drawText(QRect(-16, -16, 32, 32), Qt.AlignCenter, "\uE713")
+
+
+class ReplyActivity(QWidget):
+    """Three staggered dots while the assistant is working."""
+
+    def __init__(self, reduced_motion):
+        super().__init__()
+        self.setFixedSize(28, 18)
+        self.hide()
+        self.wave = QVariantAnimation(self)
+        self.wave.setDuration(1000)
+        self.wave.setStartValue(0.0)
+        self.wave.setEndValue(math.tau)
+        self.wave.setLoopCount(-1)
+        self.wave.valueChanged.connect(lambda _: self.update())
+        self.reduced_motion = reduced_motion
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self.reduced_motion:
+            self.wave.start()
+
+    def hideEvent(self, event):
+        self.wave.stop()
+        super().hideEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self.palette().windowText())
+        for i in range(3):
+            lift = 0 if self.reduced_motion else max(0, math.sin(self.wave.currentValue() - i)) * 5
+            painter.drawEllipse(QPointF(5 + i * 9, 11 - lift), 2.5, 2.5)
+
+
 class ChatSidebar(QWidget):
     """Saved-chat rail: list, New button, archived toggle, context menu.
 
@@ -529,9 +600,8 @@ class ChatSidebar(QWidget):
         outer.setContentsMargins(4, 6, 4, 6)
         outer.setSpacing(4)
 
-        # Full-height handle pinned to the sidebar's left edge. A small
-        # button in the content column used to drift to the vertical middle
-        # whenever the column hid (a lone layout item absorbs free space).
+        rail = QVBoxLayout()
+        rail.setSpacing(6)
         self._toggle_button = QPushButton("\u00ab")
         self._toggle_button.setObjectName("railToggle")
         self._toggle_button.setToolTip(get_text("sidebar_collapse", self._lang))
@@ -539,11 +609,11 @@ class ChatSidebar(QWidget):
         self._toggle_button.setFixedWidth(RAIL_W - 8)
         self._toggle_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self._toggle_button.clicked.connect(lambda _checked=False: self.toggle())
-        outer.addWidget(self._toggle_button)
-        # A lone fixed-width item absorbs the leftover space whenever the
-        # content hides, which parked the handle mid-bar (it slid leftward
-        # during the whole collapse); alignment pins it to the left edge.
-        outer.setAlignment(self._toggle_button, Qt.AlignLeft)
+        rail.addWidget(self._toggle_button, 1, Qt.AlignHCenter)
+        self.settings_button = SettingsGear(self._lang, self._reduced_motion)
+        rail.addWidget(self.settings_button)
+        outer.addLayout(rail)
+        outer.setAlignment(rail, Qt.AlignLeft)
 
         self._content = QWidget()
         layout = QVBoxLayout(self._content)
@@ -911,7 +981,8 @@ class ChatWindow(QWidget):
         chat_layout.setSpacing(8)
         self.transcript = QTextBrowser()
         self.transcript.setObjectName("transcript")
-        self.transcript.setOpenExternalLinks(True)
+        self.transcript.setOpenLinks(False)
+        self.transcript.anchorClicked.connect(self._open_chat_link)
         self.transcript.viewport().installEventFilter(self)
         chat_layout.addWidget(self.transcript, 1)
         # Re-wraps from resizing or the sidebar collapsing change the scroll
@@ -935,9 +1006,9 @@ class ChatWindow(QWidget):
         footer.setSpacing(4)
         self._status_label = QLabel(get_text("status_ready", self._lang))
         self._status_label.setObjectName("statusLabel")
-        self.settings_button = QPushButton(get_text("menu_settings", self._lang))
-        self.settings_button.setObjectName("settingsButton")
-        self.settings_button.setToolTip(get_text("menu_settings", self._lang))
+        self.settings_button = self.sidebar.settings_button
+        self.reply_activity = ReplyActivity(self._reduced_motion)
+        footer.addWidget(self.reply_activity)
         self.settings_button.clicked.connect(
             lambda _checked=False: self.event.emit("settings_open", None)
         )
@@ -954,7 +1025,6 @@ class ChatWindow(QWidget):
         for widget in (self.context_label, self.context_bar):
             widget.hide()
             footer.addWidget(widget)
-        footer.addWidget(self.settings_button)
         footer.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
         right_column.addLayout(footer)
 
@@ -1062,7 +1132,7 @@ class ChatWindow(QWidget):
             if self._skill_completer.popup().isVisible():
                 return False
             if (event.key() in (Qt.Key_Return, Qt.Key_Enter)
-                    and not event.modifiers() & Qt.ShiftModifier):
+                    and not event.modifiers() & Qt.ShiftModifier and not self._stop_mode):
                 self._handle_send()
                 return True
         return super().eventFilter(watched, event)
@@ -1072,6 +1142,12 @@ class ChatWindow(QWidget):
         self._page_target: str | None = None
         self._page_switched = True
         self._page_effect = QGraphicsOpacityEffect(self._content_stack)
+        self._page_effect.setOpacity(1.0)
+        self._reveal = QPropertyAnimation(self._page_effect, b"opacity", self)
+        self._reveal.setDuration(170)
+        self._reveal.setEasingCurve(QEasingCurve.OutCubic)
+        self._reveal.setStartValue(0.55)
+        self._reveal.setEndValue(1.0)
         self._content_stack.setGraphicsEffect(self._page_effect)
         self._page_anim = QPropertyAnimation(self._page_effect, b"opacity", self)
         self._page_anim.setDuration(PAGE_FADE_MS)
@@ -1086,6 +1162,19 @@ class ChatWindow(QWidget):
         self._glow_page_anim.setDuration(PAGE_FADE_MS)
         self._glow_page_anim.setEasingCurve(QEasingCurve.InOutSine)
         self._glow_page_anim.valueChanged.connect(self._set_home_mix)
+
+    def _open_transcript(self):
+        # History arrives as clear + append operations. Never visit Home in between.
+        self._page_anim.stop()
+        self._glow_page_anim.stop()
+        self._reveal.stop()
+        self._page_target = None
+        self._switch_page("chat")
+        self._set_home_mix(1.0)
+        if self.isVisible() and not self._reduced_motion:
+            self._reveal.start()
+        else:
+            self._page_effect.setOpacity(1.0)
 
     def _show_home(self) -> None:
         self._transition_page("home")
@@ -1112,6 +1201,7 @@ class ChatWindow(QWidget):
         if target == current and self._page_target is None:
             self._set_home_mix(target_mix)
             return
+        self._reveal.stop()
         self._page_target = target
         self._page_switched = False
         self._page_anim.stop()
@@ -1123,6 +1213,7 @@ class ChatWindow(QWidget):
         self._glow_page_anim.start()
 
     def _switch_page(self, target: str) -> None:
+        restore_focus = self.input_box.hasFocus()
         if target == "home":
             self._home = True
             self._hide_skill_completer()
@@ -1139,6 +1230,8 @@ class ChatWindow(QWidget):
             self._content_stack.setCurrentWidget(self.chat_page)
             self.composer.setMaximumWidth(960)
         self.composer.show()
+        if restore_focus:
+            self.input_box.setFocus()
         self.update()
 
     def _update_page_transition(self, value: float) -> None:
@@ -1284,12 +1377,17 @@ class ChatWindow(QWidget):
             return
         self._palette = dict(palette)
         self._is_light = QColor(palette["panel"]).lightness() > 128
-        self._bubble_bg = QColor(palette["button_active"] if self._is_light else palette["button"])
+        base = QColor(palette["panel"])
+        accent = QColor(palette["accent"])
+        tint = 0.12 if self._is_light else 0.19
+        self._bubble_bg = QColor.fromRgbF(*(
+            a * tint + b * (1 - tint) for a, b in zip(accent.getRgbF()[:3], base.getRgbF()[:3])
+        ))
         self._code_bg = QColor(palette["button_active"])
         inline_bg = QColor(palette["input"])
         inline_bg.setAlpha(180)
         self._inline_code_bg = inline_bg
-        self._link_color = QColor(palette["accent"])
+        self._link_color = QColor(palette["muted"])
         self._mention_color = QColor(palette.get("mention", palette["accent"]))
         self.setStyleSheet(chat_stylesheet(palette))
         self._skill_completer.popup().setStyleSheet(chat_stylesheet(palette))
@@ -1504,6 +1602,8 @@ class ChatWindow(QWidget):
             return
         self.setWindowOpacity(0.0)
         self._entrance.play()
+        if self._page_anim.state() == QAbstractAnimation.Stopped and hasattr(self, "reply_activity"):
+            self._reveal.start()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -1578,9 +1678,18 @@ class ChatWindow(QWidget):
         elif op == "clear":
             self.transcript.clear()
             self._streaming = False
-            self._show_home()
+            if data.get("conversation"):
+                self._open_transcript()
+            else:
+                self._show_home()
         elif op == "stream_begin":
             self._stream_begin()
+        elif op == "stream_delta":
+            if self._streaming and data.get("text"):
+                # Append only new text. Parse Markdown once when the turn ends.
+                self._transcript_cursor().insertText(data["text"], QTextCharFormat())
+                if self._at_bottom:
+                    self._scroll_end()
         elif op == "stream_replace":
             self._stream_replace(str(data.get("text", "")))
         elif op == "stream_finish":
@@ -1592,6 +1701,12 @@ class ChatWindow(QWidget):
             self._set_inputs(bool(data.get("enabled", True)))
         elif op == "send_mode":
             self._set_send_mode(bool(data.get("stop")))
+            self.reply_activity.setVisible(self._stop_mode)
+            placeholder = "draft_next" if self._stop_mode else "home_input_placeholder"
+            self.input_box.setPlaceholderText(get_text(placeholder, self._lang))
+            if self._stop_mode:
+                self.input_box.setEnabled(True)
+                self.input_box.setFocus()
         elif op == "mic_text":
             self.mic_button.setToolTip(str(data.get("text", "")))
         elif op == "status":
@@ -1652,6 +1767,11 @@ class ChatWindow(QWidget):
         cursor.movePosition(QTextCursor.End)
         return cursor
 
+    @staticmethod
+    def _open_chat_link(url):
+        if url.isValid() and url.scheme() in ("http", "https") and url.host():
+            QDesktopServices.openUrl(url)
+
     def _insert_markdown(self, cursor: QTextCursor, text: str) -> None:
         if not text:
             return
@@ -1686,7 +1806,7 @@ class ChatWindow(QWidget):
                         link_format = QTextCharFormat()
                         link_format.setForeground(self._link_color)
                         link_format.setFontUnderline(True)
-                        cursor.setCharFormat(link_format)
+                        cursor.mergeCharFormat(link_format)
                     elif is_code:
                         code_format = QTextCharFormat()
                         code_format.setBackground(self._inline_code_bg)
@@ -1703,7 +1823,7 @@ class ChatWindow(QWidget):
                     block.position() + mention.end(), QTextCursor.KeepAnchor
                 )
                 if not self._has_code_family(mention_cursor.charFormat()):
-                    mention_cursor.setCharFormat(mention_format)
+                    mention_cursor.mergeCharFormat(mention_format)
             block = block.next()
 
     @staticmethod
@@ -1774,7 +1894,7 @@ class ChatWindow(QWidget):
             (metrics.horizontalAdvance(line) for line in text.splitlines() or [""]),
             default=0,
         )
-        natural_width = max(128, text_width + 64)
+        natural_width = max(60, text_width + 38)
         bubble_width = min(self._bubble_max_width(), natural_width)
 
         table = cursor.insertTable(3, 3)
@@ -1812,10 +1932,10 @@ class ChatWindow(QWidget):
         content = table.cellAt(1, 1)
         content_format = QTextTableCellFormat()
         content_format.setBackground(background)
-        content_format.setTopPadding(12)
-        content_format.setBottomPadding(12)
-        content_format.setLeftPadding(16)
-        content_format.setRightPadding(16)
+        content_format.setTopPadding(0)
+        content_format.setBottomPadding(0)
+        content_format.setLeftPadding(3)
+        content_format.setRightPadding(3)
         content.setFormat(content_format)
         self._insert_mentions(content.firstCursorPosition(), text)
         cursor.setPosition(cursor.document().rootFrame().lastPosition())
@@ -1829,7 +1949,7 @@ class ChatWindow(QWidget):
             natural_width = frame.format().property(QTextFormat.UserProperty + 1)
             if not isinstance(natural_width, (int, float)):
                 continue
-            width = min(max_width, max(128, int(natural_width)))
+            width = min(max_width, max(60, int(natural_width)))
             if frame.format().width().rawValue() == width:
                 continue
             table_format = frame.format()

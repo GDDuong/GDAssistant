@@ -552,8 +552,7 @@ def wire_orb_expand(orb) -> None:
 class ControllerLoop:
     """Serialize controller callbacks on the launcher thread, separate from Qt.
 
-    Worker threads post immediately. Only the controller schedules delayed
-    stream renders. No hidden window or second GUI toolkit is needed.
+    Worker threads post chunks and completion in order. No hidden window or second GUI toolkit is needed.
     """
     def __init__(self):
         self.loop = asyncio.new_event_loop()
@@ -1020,6 +1019,11 @@ class ChatStreamInterrupted(RuntimeError):
     """The provider stopped after partial output. Do not retry the turn."""
 
 
+# Concurrent chats share Windows input, memory and a single screenshot file.
+# Hold the lock through result capture, never through a provider request.
+_chat_tool_lock = threading.Lock()
+
+
 def send_message_with_tools(
     client: Any,
     model: str,
@@ -1125,27 +1129,28 @@ def send_message_with_tools(
                 return "".join(streamed_pieces)
             arguments = dict(tool_call.args or {})
             started = time.perf_counter()
-            result = execute_tool_call(tool_call.name, arguments, stop_event)
-            log_debug(f"[TIMING] Tool {tool_call.name}: {time.perf_counter() - started:.3f}s")
-            if stopped():
-                return "".join(streamed_pieces)
-            result_parts.append(
-                types.Part(function_response=types.FunctionResponse(
-                    id=getattr(tool_call, "id", None),
-                    name=tool_call.name,
-                    response={"result": result},
-                ))
-            )
-            if tool_call.name == "take_screenshot" and result.get("status") == "SUCCESS":
-                image_path = result.get("path")
-                if image_path and os.path.exists(image_path):
-                    try:
-                        with open(image_path, "rb") as image_file:
-                            image_bytes = image_file.read()
-                        result_parts.append(types.Part.from_bytes(data=image_bytes, mime_type="image/png"))
-                        log_debug("[VISION SYSTEM] Attached screenshot to context.")
-                    except Exception as error:
-                        log_debug(f"[VISION ERROR] Failed to load screenshot: {error}")
+            with _chat_tool_lock:
+                result = execute_tool_call(tool_call.name, arguments, stop_event)
+                log_debug(f"[TIMING] Tool {tool_call.name}: {time.perf_counter() - started:.3f}s")
+                if stopped():
+                    return "".join(streamed_pieces)
+                result_parts.append(
+                    types.Part(function_response=types.FunctionResponse(
+                        id=getattr(tool_call, "id", None),
+                        name=tool_call.name,
+                        response={"result": result},
+                    ))
+                )
+                if tool_call.name == "take_screenshot" and result.get("status") == "SUCCESS":
+                    image_path = result.get("path")
+                    if image_path and os.path.exists(image_path):
+                        try:
+                            with open(image_path, "rb") as image_file:
+                                image_bytes = image_file.read()
+                            result_parts.append(types.Part.from_bytes(data=image_bytes, mime_type="image/png"))
+                            log_debug("[VISION SYSTEM] Attached screenshot to context.")
+                        except Exception as error:
+                            log_debug(f"[VISION ERROR] Failed to load screenshot: {error}")
         # Keep signed batches intact for this turn. Memory tool arguments and
         # results can contain stale values, so don't replay them on later turns.
         batch = [types.Content(role="model", parts=parts), types.Content(role="user", parts=result_parts)]
@@ -1504,7 +1509,11 @@ def launch_chat_ui(
             log_debug("[QT] settings unavailable")
 
     exit_item = (get_text("menu_exit", lang), lambda: os._exit(0))
-    file_menu = [(get_text("skills_title", lang), lambda: open_skills_dialog()), None, exit_item]
+    file_menu = [
+        (get_text("menu_settings", lang), open_settings_dialog),
+        (get_text("skills_title", lang), lambda: open_skills_dialog()),
+        None, exit_item,
+    ]
     code_file_menu = [
         (get_text("menu_settings", lang), open_settings_dialog),
         (get_text("skills_title", lang), lambda: open_code_skills_dialog()),
@@ -1537,16 +1546,45 @@ def launch_chat_ui(
         store.append_message(conv["id"], role, content)
         push_sidebar_rows()
 
+    class ChatTurn:
+        def __init__(self, owner: AssistantSession):
+            self.session = owner
+            self.stop = threading.Event()
+            self.pieces: list[str] = []
+
+    # Only the controller thread updates this mapping and the visible transcript.
+    turns: dict[str, ChatTurn] = {}
+    voice_busy = False
+
+    def visible_turn():
+        return turns.get(current_conv["id"]) if current_conv else None
+
+    def sync_composer():
+        turn = visible_turn()
+        set_inputs_enabled(turn is None and not voice_busy)
+        set_send_stop_mode(turn is not None)
+        if not voice_busy:
+            key = "status_ready"
+            if turn:
+                key = "status_stopping" if turn.stop.is_set() else "status_thinking"
+            status.set(get_text(key, lang))
+
+    def cancel_removed_turn(conv_id):
+        turn = turns.pop(conv_id, None)
+        if turn:
+            turn.stop.set()
+
     def apply_chat_conversation(conv: dict[str, Any]) -> None:
         nonlocal current_conv, session
         if (current_conv or {}).get("id") != conv["id"]:
             clear_attachments()
         current_conv = conv
-        session = AssistantSession(
+        turn = visible_turn()
+        session = turn.session if turn else AssistantSession(
             client, model, personality, seed_messages=conv.get("messages") or [],
             skills=[str(item) for item in conv.get("skills") or []],
         )
-        service.chat_op("clear")
+        service.chat_op("clear", {"conversation": True})
         refresh_context()
         for message in conv.get("messages") or []:
             content = str(message.get("content", ""))
@@ -1554,6 +1592,10 @@ def launch_chat_ui(
                 add_message("You", content)
             else:
                 add_markdown_message("GD", content)
+        if turn:
+            begin_stream_block()
+            service.chat_op("stream_delta", {"text": "".join(turn.pieces)})
+        sync_composer()
         push_sidebar_rows()
         push_skills()
 
@@ -1564,6 +1606,7 @@ def launch_chat_ui(
         current_conv = None
         session = AssistantSession(client, model, personality, skills=selected)
         service.chat_op("clear")
+        sync_composer()
         refresh_context()
         push_sidebar_rows()
         push_skills()
@@ -1593,6 +1636,7 @@ def launch_chat_ui(
         conv = store.load_conversation(conv_id)
         if conv is None or conv.get("type") != "chat":
             return
+        cancel_removed_turn(conv_id)
         store.convert_to_code(conv_id, target_dir)
         if current_conv is not None and current_conv["id"] == conv_id:
             start_new_chat()
@@ -1730,15 +1774,14 @@ def launch_chat_ui(
     def begin_stream_block() -> None:
         service.chat_op("stream_begin")
 
-    active_stop_event: threading.Event | None = None
-
     def set_send_stop_mode(stop_mode: bool) -> None:
         service.chat_op("send_mode", {"stop": stop_mode})
 
     def stop_current_request() -> None:
-        if active_stop_event is not None:
-            active_stop_event.set()
-        status.set(get_text("status_stopping", lang))
+        turn = visible_turn()
+        if turn:
+            turn.stop.set()
+            status.set(get_text("status_stopping", lang))
 
     def apply_chat_theme(theme_name: str, accent_color: str | None = None) -> None:
         """Apply the shared appearance to both Qt windows."""
@@ -1749,77 +1792,54 @@ def launch_chat_ui(
 
     def perform_text_request(
         message: str,
-        request_session: AssistantSession,
-        request_conv: dict[str, Any] | None,
-        stop_event: threading.Event,
+        turn: ChatTurn,
+        request_conv: dict[str, Any],
         extra_parts: list[Any] | None = None,
     ) -> None:
-        stream_pieces: list[str] = []
-        stream_render_job: asyncio.TimerHandle | None = None
+        conv_id = request_conv["id"]
         request_failed = False
-        streamed = False
 
-        def render_stream_text() -> None:
-            nonlocal stream_render_job
-            stream_render_job = None
-            if session is not request_session or active_stop_event is not stop_event:
+        def accept_chunk(chunk):
+            if turns.get(conv_id) is not turn:
                 return
-            service.chat_op("stream_replace", {"text": "".join(stream_pieces)})
+            turn.pieces.append(chunk)
+            if visible_turn() is turn:
+                service.chat_op("stream_delta", {"text": chunk})
 
-        def schedule_stream_render() -> None:
-            nonlocal stream_render_job
-            if stream_render_job is None and active_stop_event is stop_event:
-                stream_render_job = root.after(50, render_stream_text)
-
-        def on_chunk(chunk: str) -> None:
-            nonlocal streamed
-            streamed = True
-            stream_pieces.append(chunk)
-            root.after(0, schedule_stream_render)
+        def on_chunk(chunk):
+            root.after(0, lambda: accept_chunk(chunk))
 
         try:
-            reply = request_session.ask_stream(message, on_chunk, stop_event, extra_parts=extra_parts)
+            reply = turn.session.ask_stream(message, on_chunk, turn.stop, extra_parts=extra_parts)
         except ChatStreamInterrupted:
             request_failed = True
-            reply = ("\n\n" if streamed else "") + get_text("reply_interrupted", lang)
+            reply = get_text("reply_interrupted", lang)
         except Exception as error:
             request_failed = True
             reply = get_text("request_failed", lang).format(error=friendly_error(error))
 
         def finish():
-            nonlocal active_stop_event
-            if stream_render_job is not None:
-                stream_render_job.cancel()
+            if turns.get(conv_id) is not turn:
+                return
+            del turns[conv_id]
             if not request_failed and reply:
                 persist_chat_message(request_conv, "assistant", reply)
-            if active_stop_event is not stop_event:
+            if session is not turn.session:
                 return
-            if session is request_session:
-                refresh_context()
-                if request_failed:
-                    if streamed:
-                        service.chat_op("stream_replace", {"text": "".join(stream_pieces)})
-                    service.chat_op("stream_finish", {
-                        "text": reply, "markdown": False, "append": bool(streamed),
-                    })
-                elif streamed:
-                    service.chat_op("stream_finish", {
-                        "text": "".join(stream_pieces), "markdown": True,
-                    })
-                else:
-                    service.chat_op("stream_finish", {"text": reply, "markdown": True})
-            elif request_conv and current_conv and current_conv["id"] == request_conv["id"]:
-                # The user left and reopened this chat before the reply finished.
-                open_chat_conversation(request_conv["id"])
-            active_stop_event = None
-            set_send_stop_mode(False)
-            status.set(get_text("status_ready", lang))
-            set_inputs_enabled(True)
+            if session.model != model or session.base_system_instruction != get_system_instruction(personality):
+                session.update_settings(model, personality)
+                session.context_tokens = None
+            partial = request_failed and bool(turn.pieces)
+            service.chat_op("stream_finish", {
+                "text": ("\n\n" if partial else "") + reply,
+                "markdown": not request_failed, "append": partial,
+            })
+            refresh_context()
+            sync_composer()
             service.chat_op("focus_input")
         root.after(0, finish)
 
     def submit_message(text: str) -> None:
-        nonlocal active_stop_event
         if not inputs_enabled:
             return
         message = str(text or "").strip()
@@ -1843,15 +1863,13 @@ def launch_chat_ui(
             add_message("You", message)
         request_conv = ensure_current_conversation(message or display_summary(files))
         persist_chat_message(request_conv, "user", request_text)
-        stop_event = threading.Event()
-        active_stop_event = stop_event
-        status.set(get_text("status_thinking", lang))
-        set_inputs_enabled(False)
+        turn = ChatTurn(session)
+        turns[request_conv["id"]] = turn
+        sync_composer()
         begin_stream_block()
-        set_send_stop_mode(True)
         threading.Thread(
             target=perform_text_request,
-            args=(f"[TEXT] {request_text}", session, request_conv, stop_event, extra_parts),
+            args=(f"[TEXT] {request_text}", turn, request_conv, extra_parts),
             daemon=True,
         ).start()
 
@@ -1881,10 +1899,8 @@ def launch_chat_ui(
             recording = False
             if not user_text:
                 def finish_empty():
-                    add_message("GD", get_text("voice_no_speech", lang))
-                    status.set(get_text("status_ready", lang))
-                    set_mic_label(get_text("btn_voice", lang))
-                    set_inputs_enabled(True)
+                    if session is request_session:
+                        add_message("GD", get_text("voice_no_speech", lang))
                 if orb is not None:
                     orb.hide()
                 root.after(0, finish_empty)
@@ -1895,6 +1911,8 @@ def launch_chat_ui(
 
             def commit_voice_message():
                 nonlocal request_conv
+                if session is not request_session:
+                    return
                 request_conv = ensure_current_conversation(user_text)
                 add_message("You (Voice)", user_text)
                 persist_chat_message(request_conv, "user", user_text)
@@ -1906,7 +1924,13 @@ def launch_chat_ui(
 
             if orb is not None:
                 orb.show_state("result", reply)
-            root.after(0, lambda: [add_message("GD", reply), persist_chat_message(request_conv, "assistant", reply), status.set(get_text("status_speaking", lang)), set_mic_label(get_text("status_speaking", lang))])
+            def show_voice_reply():
+                if session is request_session:
+                    add_message("GD", reply)
+                    status.set(get_text("status_speaking", lang))
+                    set_mic_label(get_text("status_speaking", lang))
+                persist_chat_message(request_conv, "assistant", reply)
+            root.after(0, show_voice_reply)
             voice_app.speak(reply)
             if orb is not None:
                 orb.hide_after_turn()
@@ -1915,22 +1939,25 @@ def launch_chat_ui(
                 orb.hide()
             message = (get_text("microphone_failed", lang) if recording else
                        get_text("voice_request_failed", lang).format(error=friendly_error(error)))
-            root.after(0, lambda: add_message("GD", message))
+            root.after(0, lambda: add_message("GD", message) if session is request_session else None)
         finally:
             def restore_ui():
+                nonlocal voice_busy
+                voice_busy = False
                 if session is request_session:
                     refresh_context()
-                status.set(get_text("status_ready", lang))
                 set_mic_label(get_text("btn_voice", lang))
-                set_inputs_enabled(True)
+                sync_composer()
                 if wake_listener is not None:
                     wake_listener.resume()
                 service.chat_op("focus_input")
             root.after(0, restore_ui)
 
     def start_voice_listening() -> None:
+        nonlocal voice_busy
         if not inputs_enabled:
             return
+        voice_busy = True
         set_inputs_enabled(False)
         threading.Thread(target=perform_voice_request, daemon=True).start()
 
@@ -2145,6 +2172,7 @@ def launch_chat_ui(
                 push_sidebar_rows()
         elif op == "sidebar_delete":
             conv_id = str(payload)
+            cancel_removed_turn(conv_id)
             store.delete_conversation(conv_id)
             if current_conv is not None and current_conv.get("id") == conv_id:
                 open_chat_conversation(None)

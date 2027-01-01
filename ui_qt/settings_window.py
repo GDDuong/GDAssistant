@@ -9,7 +9,7 @@ and Qt settings dialogs share one apply path during the migration.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -197,7 +198,7 @@ class SettingsWindow(QWidget):
     saved = Signal(dict)
 
     def __init__(self, values: dict, palette: dict[str, str], lang: str = "en",
-                 parent: QWidget | None = None) -> None:
+                 parent: QWidget | None = None, *, reduced_motion: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("settingsRoot")
         self._values = dict(values)
@@ -208,6 +209,25 @@ class SettingsWindow(QWidget):
         self.setFixedSize(*WINDOW_SIZE)
         self.setStyleSheet(build_stylesheet(palette))
         self._build_ui()
+        if not reduced_motion:
+            effect = QGraphicsOpacityEffect(self._stack)
+            effect.setOpacity(1.0)
+            self._stack.setGraphicsEffect(effect)
+            self._fade = QPropertyAnimation(effect, b"opacity", self)
+            self._fade.setDuration(155)
+            self._fade.setStartValue(0.5)
+            self._fade.setEndValue(1.0)
+            self._fade.setEasingCurve(QEasingCurve.OutCubic)
+            self._stack.currentChanged.connect(self._reveal_page)
+
+    def _reveal_page(self):
+        self._fade.stop()
+        self._fade.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "_fade"):
+            self._reveal_page()
 
     # -- construction -----------------------------------------------------
 
