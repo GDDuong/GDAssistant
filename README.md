@@ -1,10 +1,33 @@
 # GD Assistant
 
-> A Windows desktop assistant powered by Google Gemini — currently in **v0.6.2-BETA**.
+GD Assistant is a Windows desktop assistant for text and voice conversations with Gemini. Ask about a file, get help with what’s on screen or run a supported desktop action.
 
-GD Assistant combines Gemini's reasoning with carefully scoped local tools. Use it for conversation, voice interaction, limited desktop assistance, persistent local memory, and workspace-focused coding help.
+**[Download v0.7.1-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.1-BETA/GD_Assistant-v0.7.1-BETA.exe)** · [Release notes](CHANGELOG.md) · [Qt source](https://github.com/GDDuong/GDAssistant/tree/qt)
 
-Gemini is the **brain**; GD Assistant is the **local hands**. The application keeps control of which local actions are available and reports their actual success or failure before Gemini responds.
+## Get started
+
+1. Run the portable EXE. Python is only required when running from source.
+2. Enter your Gemini API key in setup, choose a model and configure your preferred shortcuts. Voice input downloads the Whisper model on first use.
+3. Press **Ctrl+Alt+G** by default to bring up Chat. Try “What time is it?” for a local answer or attach a document and ask for a summary.
+
+## What’s new in the Qt beta
+
+- **Context usage** appears in the Chat footer. Hover for token counts. A tilde marks estimates based on chat text. Hide the meter in **Settings → Technical**.
+- **Thinking effort** is the first item in the model menu and is also available in **Settings → Technical**. Options depend on the model. Changing models restores Default. Unknown models use provider defaults and show token counts without a percentage.
+- **Faster tool requests** skip unnecessary Skills scans. Common clock and system stats questions run locally with the default personality, no attachments and no active Skills.
+- **Conversations** keep separate unsent drafts until you quit. Restore archived chats, open a selection with Enter and remove individual attachments before sending.
+
+**Privacy** — Gemini receives prompts and relevant context, including screenshots when Chat uses the screenshot tool. Hide sensitive information before asking about your screen. Voice transcription runs locally. The transcript goes to Gemini for model requests.
+
+**Code Mode is WIP.** Development is paused. Use a disposable project copy for the GUI or CLI.
+
+## Which source should I use?
+
+The **[Qt README](https://github.com/GDDuong/GDAssistant/blob/qt/README.md)** covers current settings, tools, source installation and builds. To reproduce the published beta, check out the [v0.7.1-BETA tag](https://github.com/GDDuong/GDAssistant/tree/v0.7.1-BETA).
+
+The rest of this page documents the **legacy v0.6.2-BETA source on main**. Its build commands produce the older desktop.
+
+---
 
 ## Highlights
 
@@ -267,7 +290,7 @@ The Code Mode suite uses temporary projects for workspace-boundary, snapshot/und
 
 ## Project Status
 
-**Current version:** `v0.6.2-BETA`
+**Legacy main version:** `v0.6.2-BETA`
 
 GD Assistant is an active beta project on the road to v1.0. Features, supported Gemini models, local tools, and safety rules may evolve as the project is tested and improved.
 

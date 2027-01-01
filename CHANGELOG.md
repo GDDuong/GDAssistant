@@ -2,6 +2,65 @@
 
 All notable changes to GD Assistant are documented here.
 
+## Unreleased
+
+<!-- Release checklist for every version
+Compare the full diff with the previous release on the same channel and review the QA results.
+Document every feature addition, behavior change and bug fix, including performance,
+compatibility, permissions and setup changes. Group related items without omitting fixes.
+Describe the affected step and scope of measurements. Keep GitHub release notes identical
+to the version section below. Verify the comparison link and published assets.
+-->
+
+---
+
+## v0.7.1-BETA
+
+### Highlights
+
+- **Context meter** — Chat shows how much of the context window is in use. Hover for token counts. A tilde marks estimates from chat text. Hide the meter in Settings.
+- **Thinking effort** — choose a supported level at the top of the model menu or in Settings. Switching models resets effort to Default.
+- **Custom models** — unknown models use provider defaults and show a token count without assuming a context limit.
+
+### Code Mode (WIP)
+
+Development remains paused. The desktop and CLI warnings remain in place. Use a disposable project copy.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.7-BETA...v0.7.1-BETA
+
+---
+
+## v0.7-BETA
+
+### Highlights
+
+- **Qt desktop** — Chat, Settings, Skills, first-run setup and the voice overlay now use PySide6. Desktop Chat starts without a hidden Tk window.
+- **Chat controls** — Send, Skills and status are visible on Home. Hover over the model selector to see the full model name.
+
+### Performance
+
+- **Tool requests** — Chat prepares requests such as “Read my screen and explain this dialog” faster by skipping a scan of installed Skills when there’s no extra skill to load. Screenshot analysis still requires Gemini, so total response time varies.
+- **Local answers** — common clock and system stats questions skip two Gemini requests when you use the default personality without attachments or active Skills. CPU sampling now takes 100 ms instead of 500 ms.
+- **Debugging** — debug output shows how long each Gemini round and local tool took.
+
+### Changes and bug fixes
+
+- **Drafts** — Home and each conversation keep separate drafts in memory. Deleting a conversation clears its draft. Unsent drafts expire when you quit.
+- **History** — restore archived conversations, open a selected chat with Enter and avoid accidental deletion with No selected by default. Blank renames are ignored. Archived chats no longer offer conversion.
+- **Sending** — duplicate Send and voice requests are ignored while busy. Stop stays available when you return to Home.
+- **Composer** — multiline drafts grow before scrolling. Scroll through all attached files to remove any one of them, even in a narrow window.
+- **Permissions** — desktop approval prompts default to Block. Stop cancels pending decisions.
+- **Accessibility** — buttons and selections stay readable with light custom accents. Controls have localized names and tooltips. Vietnamese headings wrap in small windows.
+- **Menus** — switching between File and Mode preserves the popup positions.
+
+### Code Mode (WIP)
+
+Development remains paused. The desktop and CLI warnings remain in place. Use a disposable project copy.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.6.2-BETA...v0.7-BETA
+
+---
+
 ## v0.6.2-BETA
 
 ### Highlights
