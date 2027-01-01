@@ -350,6 +350,16 @@ class SettingsWindow(QWidget):
         self._section(layout, "code_model_label")
         self._code_combo = self._new_model_combo(self._values.get("code_model"))
         layout.addWidget(self._code_combo)
+        startup_row = QHBoxLayout()
+        startup_label = QLabel(get_text("startup_label", self._lang))
+        self._startup_combo = QComboBox()
+        startup_label.setBuddy(self._startup_combo)
+        for key in ("new_chat", "last_opened", "new_code"):
+            self._startup_combo.addItem(get_text("startup_" + key, self._lang), key)
+        self._startup_combo.setCurrentIndex(max(0, self._startup_combo.findData(self._values.get("startup_view", "new_chat"))))
+        startup_row.addWidget(startup_label)
+        startup_row.addWidget(self._startup_combo, 1)
+        layout.addLayout(startup_row)
         layout.addStretch(1)
 
         def sync_code_state() -> None:
@@ -682,6 +692,7 @@ class SettingsWindow(QWidget):
             "model": self._model_combo.currentText().strip(),
             "thinking_effort": self._effort_combo.currentData(),
             "show_context_meter": self._context_check.isChecked(),
+            "startup_view": self._startup_combo.currentData(),
             "code_model": self._code_combo.currentText().strip(),
             "share_chat_code_model": self._share_check.isChecked(),
             "hotkey": self._hotkey_edits["hotkey"].text().strip(),

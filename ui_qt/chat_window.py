@@ -43,6 +43,8 @@ from PySide6.QtGui import (
     QColor,
     QDesktopServices,
     QFont,
+    QKeySequence,
+    QShortcut,
     QPainter,
     QPainterPath,
     QPixmap,
@@ -72,6 +74,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -81,6 +84,7 @@ from PySide6.QtWidgets import (
     QTextBrowser,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from ui_qt.contrast import text_on
@@ -190,6 +194,11 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     }}
     QPushButton#newChatButton:hover {{ background: {palette["accent_active"]}; color: {text_on(palette["accent_active"])}; }}
     QLabel#sectionLabel {{ color: {palette["muted"]}; font-size: 8pt; font-weight: 600; }}
+    QLineEdit#chatSearch {{
+        background: {palette["input"]}; color: {palette["foreground"]};
+        border: 1px solid {palette["border"]}; border-radius: 8px; padding: 5px 7px;
+    }}
+    QLineEdit#chatSearch:focus {{ border-color: {palette["accent"]}; }}
     QListWidget#chatList {{ background: transparent; border: none; outline: none; font-size: 9pt; }}
     QListWidget#chatList::item {{ color: {palette["foreground"]}; padding: 7px 10px; border-radius: 8px; }}
     QListWidget#chatList::item:hover {{ background: {_rgba(foreground, 22)}; }}
@@ -374,6 +383,11 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     QListView#skillPopup::item {{ padding: 6px 9px; border-radius: 6px; }}
     QListView#skillPopup::item:hover {{ background: {_rgba(foreground, 22)}; }}
     QListView#skillPopup::item:selected {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; }}
+    QPushButton#toolCalls {{
+        background: {palette["button"]}; color: {palette["muted"]};
+        border-radius: 7px; padding: 4px 8px; font-size: 9pt;
+    }}
+    QPushButton#toolCalls:hover {{ background: {palette["button_active"]}; }}
     QLabel#statusLabel {{ color: {palette["muted"]}; font-size: 9pt; }}
     """
 
@@ -585,7 +599,6 @@ class ChatSidebar(QWidget):
         self._reduced_motion = reduced_motion
         self._rows: list[dict] = []
         self._current: str | None = None
-        self._loading = False
         self._expanded = True
         self._ctx_menu: PopupMenu | None = None
         self._collapse_start = float(SIDEBAR_W)
@@ -626,6 +639,20 @@ class ChatSidebar(QWidget):
         self._new_button.clicked.connect(lambda _checked=False: self.newRequested.emit())
         layout.addWidget(self._new_button)
 
+        self.search = QLineEdit()
+        self.search.setObjectName("chatSearch")
+        self.search.setPlaceholderText(get_text("search_chats", self._lang))
+        self.search.setAccessibleName(self.search.placeholderText())
+        self.search.setToolTip(self.search.placeholderText() + " (Ctrl+K)")
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self._focus_search, autoRepeat=False)
+        clear_search = QShortcut(QKeySequence("Esc"), self.search)
+        clear_search.setContext(Qt.WidgetShortcut)
+        clear_search.activated.connect(self.search.clear)
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self._filter_rows)
+        self.search.returnPressed.connect(self._open_match)
+        self._new_button.clicked.connect(self.search.clear)
+        layout.addWidget(self.search)
         self._section_label = QLabel(get_text("sidebar_chats", self._lang))
         self._section_label.setObjectName("sectionLabel")
         layout.addWidget(self._section_label)
@@ -653,19 +680,47 @@ class ChatSidebar(QWidget):
     # -- data in -------------------------------------------------------------
 
     def set_rows(self, rows: list[dict], current: object) -> None:
-        self._loading = True
-        self._rows = [dict(row) for row in rows if isinstance(row, dict)]
+        if current == self._current and rows == self._rows:
+            return
         self._current = current if isinstance(current, str) else None
-        self.list.clear()
+        if rows != self._rows:
+            self._rows = [dict(row) for row in rows if isinstance(row, dict)]
+            self.list.clear()
+            for row in self._rows:
+                item = QListWidgetItem(str(row.get("label") or "..."))
+                item.setData(Qt.UserRole, row.get("id"))
+                item.setToolTip(str(row.get("title", "")))
+                self.list.addItem(item)
+        self._filter_rows()
+
+    def _focus_search(self):
+        if not self._expanded:
+            self.toggle()
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def _filter_rows(self):
+        query = self.search.text().strip().casefold()
+        first = current = -1
         for index, row in enumerate(self._rows):
-            item = QListWidgetItem(str(row.get("label") or "..."))
-            item.setData(Qt.UserRole, row.get("id"))
-            if row.get("title"):
-                item.setToolTip(str(row["title"]))
-            self.list.addItem(item)
-            if row.get("id") == self._current:
-                self.list.setCurrentRow(index)
-        self._loading = False
+            item = self.list.item(index)
+            match = not query or query in (row.get("search") or item.text().casefold())
+            item.setHidden(not match)
+            if match:
+                if first < 0:
+                    first = index
+                if row.get("id") == self._current:
+                    current = index
+        target = current if current >= 0 or not query else first
+        if self.list.currentRow() != target:
+            self.list.setCurrentRow(target)
+        key = "no_matches" if query and first < 0 else "sidebar_chats"
+        self._section_label.setText(get_text(key, self._lang))
+
+    def _open_match(self):
+        item = self.list.currentItem()
+        if item and not item.isHidden():
+            self._row_clicked(item)
 
     def apply_palette(self, palette: dict[str, str]) -> None:
         self._palette = dict(palette)
@@ -695,8 +750,6 @@ class ChatSidebar(QWidget):
     # -- row interactions ----------------------------------------------------
 
     def _row_clicked(self, item: QListWidgetItem) -> None:
-        if self._loading:
-            return
         conv_id = item.data(Qt.UserRole)
         if conv_id is None or conv_id == self._current:
             return
@@ -1015,8 +1068,14 @@ class ChatWindow(QWidget):
         )
         grip = QSizeGrip(self)
         grip.setFixedSize(16, 16)
-        footer.addWidget(self._status_label)
-        footer.addStretch(1)
+        self._status_label.setWordWrap(True)
+        self._status_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        footer.addWidget(self._status_label, 1)
+        self.tool_calls = QPushButton()
+        self.tool_calls.setObjectName("toolCalls")
+        self.tool_calls.hide()
+        self.tool_calls.clicked.connect(self._show_tool_calls)
+        chat_layout.insertWidget(1, self.tool_calls, 0, Qt.AlignLeft)
         self.context_label = QLabel()
         self.context_bar = QProgressBar()
         self.context_bar.setAccessibleName(get_text("context", self._lang))
@@ -1163,6 +1222,19 @@ class ChatWindow(QWidget):
         self._glow_page_anim.setDuration(PAGE_FADE_MS)
         self._glow_page_anim.setEasingCurve(QEasingCurve.InOutSine)
         self._glow_page_anim.valueChanged.connect(self._set_home_mix)
+
+    def _show_tool_calls(self):
+        menu = QMenu(self)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.setStyleSheet(f"QMenu {{background: {self._palette['panel']}; color: {self._palette['foreground']}; padding: 6px;}}")
+        for line in self._tool_lines:
+            item = QWidgetAction(menu)
+            label = QLabel(line)
+            label.setMargin(5)
+            label.setStyleSheet(f"color: {self._palette['foreground']}")
+            item.setDefaultWidget(label)
+            menu.addAction(item)
+        menu.popup(self.tool_calls.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     def _open_transcript(self):
         # History arrives as clear + append operations. Never visit Home in between.
@@ -1717,8 +1789,16 @@ class ChatWindow(QWidget):
                 self.input_box.setFocus()
         elif op == "mic_text":
             self.mic_button.setToolTip(str(data.get("text", "")))
+        elif op == "tool_calls":
+            lines = self._tool_lines = data.get("lines", [])
+            label = get_text("tool_calls", self._lang)
+            latest = lines[-1].split("  ·  ")[0] if lines else ""
+            self.tool_calls.setText(f"{label} ({len(lines)})  ·  {latest}  ▴")
+            self.tool_calls.setToolTip("\n".join(lines))
+            self.tool_calls.setVisible(bool(lines))
         elif op == "status":
             self._status_label.setText(str(data.get("text", "")))
+            self._status_label.setToolTip(self._status_label.text())
         elif op == "focus_input":
             self.input_box.setFocus()
         elif op == "clear_input":

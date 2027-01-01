@@ -82,6 +82,36 @@ class ChatUiTests(unittest.TestCase):
             self.assertEqual(w.home_heading.text(), heading)
             self.assertEqual(w.input_box.toPlainText(), "unfinished")
 
+    def test_sidebar_search_shortcut_and_tool_details(self):
+        w = self.chat()
+        if self.app.platformName() == "offscreen":
+            # Window shortcuts require an active top-level Qt window.
+            w.hide()
+            w.setAttribute(Qt.WA_DontShowOnScreen, False)
+            w.show()
+        w.sidebar.toggle()
+        w.activateWindow()
+        self.app.processEvents()
+        QTest.keyClick(w, Qt.Key_K, Qt.ControlModifier)
+        self.app.processEvents()
+        self.assertTrue(w.sidebar.search.isVisible())
+        w.sidebar.search.setText("query")
+        QTest.keyClick(w.sidebar.search, Qt.Key_Escape)
+        self.assertFalse(w.sidebar.search.text())
+        w.apply_op("stream_begin")
+        w.apply_op("tool_calls", {"lines": ["get_current_time  ·  Completed  (0.01s)"]})
+        w.apply_op("status", {"text": "Sending tool results…"})
+        w.apply_op("context", dict(visible=True, tokens=100, model=main.DEFAULT_MODEL,
+                                   estimated=True, effort="default"))
+        self.app.processEvents()
+        self.assertTrue(w.tool_calls.isVisible())
+        self.assertGreaterEqual(w._status_label.height(), w._status_label.heightForWidth(w._status_label.width()))
+        w.tool_calls.click()
+        popup = self.app.activePopupWidget()
+        self.assertIsNotNone(popup)
+        self.assertIn("Completed", popup.actions()[0].defaultWidget().text())
+        popup.close()
+
     def test_browser_links_survive_stream_and_theme_change(self):
         from PySide6.QtCore import QUrl
         w = self.chat()

@@ -7,6 +7,7 @@ import asyncio
 import ctypes
 import json
 import os
+import re
 import sys
 import threading
 import multiprocessing
@@ -21,7 +22,7 @@ from gd_core.chat_models import thinking_config, valid_effort
 from gd_core.attachments import display_summary, prepare_chat_message
 from gd_core.conversations import ConversationStore
 from gd_core.skills import SkillManager
-from gd_core.translations import get_text
+from gd_core.translations import CHAT_ACTIONS, get_text
 from ui_tk.mdrender import strip_markdown
 from ui_tk.themes import get_theme, is_hex_color
 from ui_tk.tray import TrayDaemon
@@ -495,6 +496,8 @@ def load_app_config() -> dict[str, Any]:
     config = {
         "model": DEFAULT_MODEL,
         "code_model": DEFAULT_CODE_MODEL,
+        "startup_view": "new_chat",
+        "last_opened": "",
         "show_context_meter": True,
         "thinking_effort": "default",
         "share_chat_code_model": True,
@@ -1024,6 +1027,21 @@ class ChatStreamInterrupted(RuntimeError):
 _chat_tool_lock = threading.Lock()
 
 
+def _run_chat_tool(name, arguments, stop_event, on_activity):
+    # Report allowlisted names and outcomes only. Never send arguments or results to the status UI.
+    label = name if name in TOOL_REGISTRY else "unknown"
+    if on_activity:
+        on_activity("running_tool", label)
+    started = time.perf_counter()
+    result = execute_tool_call(name, arguments, stop_event)
+    elapsed = time.perf_counter() - started
+    log_debug(f"[TIMING] Tool {label}: {elapsed:.3f}s")
+    if on_activity:
+        outcome = "tool_success" if result.get("status") == "SUCCESS" else "tool_failed"
+        on_activity("tool_stopped" if stop_event and stop_event.is_set() else outcome, label, elapsed)
+    return result
+
+
 def send_message_with_tools(
     client: Any,
     model: str,
@@ -1032,6 +1050,7 @@ def send_message_with_tools(
     on_text: Callable[[str], None] | None = None,
     stop_event: threading.Event | None = None,
     on_usage: Callable[[int], None] | None = None,
+    on_activity: Callable | None = None,
 ) -> str:
     from google.genai import types
 
@@ -1059,7 +1078,10 @@ def send_message_with_tools(
         if stopped():
             return [], True
 
+        writing = False
+
         def collect(chunk):
+            nonlocal writing
             usage = getattr(chunk, "usage_metadata", None)
             prompt = getattr(usage, "prompt_token_count", None)
             if on_usage and prompt is not None:
@@ -1068,6 +1090,9 @@ def send_message_with_tools(
                 parts.append(part)
                 text = getattr(part, "text", None)
                 if text and not getattr(part, "thought", False):
+                    if not writing and on_activity:
+                        on_activity("writing_reply")
+                        writing = True
                     emit_text(text)
 
         try:
@@ -1083,6 +1108,8 @@ def send_message_with_tools(
                 log_debug(f"[GEMINI API] Stream interrupted mid-response: {type(error).__name__}: {error}")
                 raise ChatStreamInterrupted("Reply interrupted before completion.") from error
             log_debug(f"[GEMINI API] Streaming unavailable ({type(error).__name__}); using standard request.")
+            if on_activity:
+                on_activity("stream_fallback")
             response = client.models.generate_content(model=model, contents=turn_contents, config=request_config)
             if not stopped():
                 collect(response)
@@ -1091,6 +1118,8 @@ def send_message_with_tools(
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
         log_debug(f"[GEMINI API] Sending prompt turn to model ({model}) [Round {round_num}]...")
         started = time.perf_counter()
+        if on_activity:
+            on_activity("waiting_gemini" if round_num == 1 else "sending_results")
         parts, interrupted = stream_round()
         log_debug(f"[TIMING] Model round {round_num}: {time.perf_counter() - started:.3f}s")
         function_calls = [
@@ -1128,10 +1157,10 @@ def send_message_with_tools(
             if stopped():
                 return "".join(streamed_pieces)
             arguments = dict(tool_call.args or {})
-            started = time.perf_counter()
             with _chat_tool_lock:
-                result = execute_tool_call(tool_call.name, arguments, stop_event)
-                log_debug(f"[TIMING] Tool {tool_call.name}: {time.perf_counter() - started:.3f}s")
+                if stopped():
+                    return "".join(streamed_pieces)
+                result = _run_chat_tool(tool_call.name, arguments, stop_event, on_activity)
                 if stopped():
                     return "".join(streamed_pieces)
                 result_parts.append(
@@ -1178,7 +1207,7 @@ class AssistantSession:
         self.skills = list(skills or [])
         self.base_system_instruction = get_system_instruction(personality)
         self.config = types.GenerateContentConfig(
-            system_instruction=self.base_system_instruction + self.skill_manager.render_active(self.skills),
+            system_instruction=self.base_system_instruction + (self.skill_manager.render_active(self.skills) if self.skills else ""),
             tools=[types.Tool(function_declarations=TOOL_DECLARATIONS)],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
@@ -1197,7 +1226,7 @@ class AssistantSession:
 
     def set_skills(self, skills: list[str]) -> None:
         self.skills = list(skills)
-        self.config.system_instruction = self.base_system_instruction + self.skill_manager.render_active(self.skills)
+        self.config.system_instruction = self.base_system_instruction + (self.skill_manager.render_active(self.skills) if self.skills else "")
 
     def _mention_block(self, message: str) -> str:
         mentioned = [skill_id for skill_id in self.skill_manager.mentions(message) if skill_id not in self.skills]
@@ -1212,6 +1241,7 @@ class AssistantSession:
         on_text: Callable[[str], None] | None,
         stop_event: threading.Event | None = None,
         extra_parts: list[Any] | None = None,
+        on_activity: Callable | None = None,
     ) -> str:
         model = self.model
         self.context_tokens = None
@@ -1227,7 +1257,7 @@ class AssistantSession:
         if quick and not extra_parts and not self.skills and self.base_system_instruction == get_system_instruction(""):
             if stop_event and stop_event.is_set():
                 return ""
-            result = execute_tool_call(quick, {}, stop_event)
+            result = _run_chat_tool(quick, {}, stop_event, on_activity)
             if stop_event and stop_event.is_set():
                 return ""
             answer = result["message"]
@@ -1246,7 +1276,7 @@ class AssistantSession:
 
         return send_message_with_tools(
             self.client, model, turn_config, self.history, on_text=on_text, stop_event=stop_event,
-            on_usage=usage,
+            on_usage=usage, on_activity=on_activity,
         )
 
 def chat_loop(client: Any, model: str, personality: str = "") -> None:
@@ -1373,6 +1403,7 @@ def launch_chat_ui(
         accent_color = str(values.get("accent_color") or "").strip()
         save_app_config({
             "model": new_chat_model,
+            "startup_view": values.get("startup_view", "new_chat"),
             "thinking_effort": effort,
             "show_context_meter": show_context,
             "code_model": str(values.get("code_model") or "").strip() or DEFAULT_CODE_MODEL,
@@ -1450,6 +1481,7 @@ def launch_chat_ui(
             "api_key": get_api_key(),
             "models": list(COMMON_GEMINI_MODELS),
             "model": cfg.get("model", DEFAULT_MODEL),
+            "startup_view": cfg.get("startup_view", "new_chat"),
             "thinking_effort": effort,
             "show_context_meter": show_context,
             "code_model": cfg.get("code_model", DEFAULT_CODE_MODEL),
@@ -1524,15 +1556,18 @@ def launch_chat_ui(
     current_conv: dict[str, Any] | None = None
     sidebar_archived = False
 
+    last_opened = prefs.get("last_opened", "")
+
+    def remember_opened(conv_id):
+        nonlocal last_opened
+        if last_opened != conv_id:
+            last_opened = conv_id
+            save_app_config({"last_opened": conv_id})
+
     def sidebar_rows() -> list[dict[str, Any]]:
         suffix = get_text("sidebar_archived_suffix", lang)
-        rows: list[dict[str, Any]] = []
-        for conv in store.list_conversations("chat", include_archived=sidebar_archived):
-            title = str(conv.get("title") or "...")
-            label = title + suffix if conv.get("status") == "archived" else title
-            rows.append({"id": conv["id"], "label": label, "title": title,
-                         "status": conv.get("status", "active")})
-        return rows
+        return [dict(row, label=row["title"] + (suffix if row["status"] == "archived" else ""))
+                for row in store.chat_rows(sidebar_archived)]
 
     def push_sidebar_rows() -> None:
         service.chat_op("rows", {
@@ -1551,9 +1586,11 @@ def launch_chat_ui(
             self.session = owner
             self.stop = threading.Event()
             self.pieces: list[str] = []
+            self.stage = get_text("preparing", lang)
 
     # Only the controller thread updates this mapping and the visible transcript.
     turns: dict[str, ChatTurn] = {}
+    tool_history: dict[str, list[str]] = {}
     voice_busy = False
 
     def visible_turn():
@@ -1563,22 +1600,39 @@ def launch_chat_ui(
         turn = visible_turn()
         set_inputs_enabled(turn is None and not voice_busy)
         set_send_stop_mode(turn is not None)
+        conv_id = current_conv["id"] if current_conv else ""
+        service.chat_op("tool_calls", {"lines": list(tool_history.get(conv_id, []))})
         if not voice_busy:
-            key = "status_ready"
-            if turn:
-                key = "status_stopping" if turn.stop.is_set() else "status_thinking"
-            status.set(get_text(key, lang))
+            if turn and turn.stop.is_set():
+                status.set(get_text("status_stopping", lang))
+            else:
+                status.set(turn.stage if turn else get_text("status_ready", lang))
 
     def cancel_removed_turn(conv_id):
+        tool_history.pop(conv_id, None)
         turn = turns.pop(conv_id, None)
         if turn:
             turn.stop.set()
+
+    def record_activity(conv_id, key, tool, elapsed):
+        text = get_text(key, lang).format(tool=tool.replace("_", " "))
+        lines = tool_history[conv_id]
+        if key == "running_tool":
+            if tool in CHAT_ACTIONS:
+                text = CHAT_ACTIONS[tool][lang == "vi"] + "…"
+            lines.append(f"{tool}  ·  {text}")
+        elif elapsed is not None:
+            lines[-1] = f"{tool}  ·  {text}  ({elapsed:.2f}s)"
+        if tool and current_conv and current_conv["id"] == conv_id:
+            service.chat_op("tool_calls", {"lines": list(lines)})
+        return text
 
     def apply_chat_conversation(conv: dict[str, Any]) -> None:
         nonlocal current_conv, session
         if (current_conv or {}).get("id") != conv["id"]:
             clear_attachments()
         current_conv = conv
+        remember_opened(conv["id"])
         turn = visible_turn()
         session = turn.session if turn else AssistantSession(
             client, model, personality, seed_messages=conv.get("messages") or [],
@@ -1601,6 +1655,7 @@ def launch_chat_ui(
 
     def start_new_chat() -> None:
         nonlocal current_conv, session
+        remember_opened("")
         clear_attachments()
         selected = selected_skills()
         current_conv = None
@@ -1618,8 +1673,7 @@ def launch_chat_ui(
             current_conv = store.create_conversation("chat", title=title)
             current_conv["skills"] = selected
             store.save_conversation(current_conv)
-            push_sidebar_rows()
-            push_skills()
+            remember_opened(current_conv["id"])
         return current_conv
 
     def open_chat_conversation(conv_id: str | None) -> None:
@@ -1809,8 +1863,18 @@ def launch_chat_ui(
         def on_chunk(chunk):
             root.after(0, lambda: accept_chunk(chunk))
 
+        def on_activity(key, tool="", elapsed=None):
+            def update():
+                if turns.get(conv_id) is not turn:
+                    return
+                turn.stage = record_activity(conv_id, key, tool, elapsed)
+                if visible_turn() is turn and not turn.stop.is_set():
+                    status.set(turn.stage)
+            root.after(0, update)
+
         try:
-            reply = turn.session.ask_stream(message, on_chunk, turn.stop, extra_parts=extra_parts)
+            reply = turn.session.ask_stream(message, on_chunk, turn.stop, extra_parts=extra_parts,
+                                            on_activity=on_activity)
         except ChatStreamInterrupted:
             request_failed = True
             reply = get_text("reply_interrupted", lang)
@@ -1865,6 +1929,7 @@ def launch_chat_ui(
         persist_chat_message(request_conv, "user", request_text)
         turn = ChatTurn(session)
         turns[request_conv["id"]] = turn
+        tool_history[request_conv["id"]] = []
         sync_composer()
         begin_stream_block()
         threading.Thread(
@@ -1916,11 +1981,23 @@ def launch_chat_ui(
                 request_conv = ensure_current_conversation(user_text)
                 add_message("You (Voice)", user_text)
                 persist_chat_message(request_conv, "user", user_text)
-                status.set(get_text("status_thinking", lang))
-                set_mic_label(get_text("status_thinking", lang))
+                tool_history[request_conv["id"]] = []
+                service.chat_op("tool_calls", {"lines": []})
+                status.set(get_text("preparing", lang))
+                set_mic_label(get_text("preparing", lang))
+
+            def voice_activity(key, tool="", elapsed=None):
+                def update():
+                    if session is request_session and request_conv and request_conv["id"] in tool_history:
+                        text = record_activity(request_conv["id"], key, tool, elapsed)
+                        status.set(text)
+                        set_mic_label(text)
+                root.after(0, update)
 
             root.after(0, commit_voice_message)
-            reply = strip_markdown(request_session.ask(f"[VOICE] {user_text}"))
+            reply = strip_markdown(request_session.ask_stream(
+                f"[VOICE] {user_text}", None, on_activity=voice_activity,
+            ))
 
             if orb is not None:
                 orb.show_state("result", reply)
@@ -2009,9 +2086,20 @@ def launch_chat_ui(
     def switch_to_chat() -> None:
         global _ui_mode
         _ui_mode = "chat"
+        remember_opened(current_conv["id"] if current_conv else "")
         service.code_op("hide")
         service.chat_op("show")
         service.chat_op("focus_input")
+
+    def forward_code_op(op, payload=None):
+        if op == "state" and _ui_mode == "code":
+            conv_id = (payload.get("conversation") or {}).get("id")
+            if conv_id and conv_id != last_opened:
+                def remember_selection():
+                    if _ui_mode == "code" and code_controller and (code_controller.conv or {}).get("id") == conv_id:
+                        remember_opened(conv_id)
+                root.after(0, remember_selection)
+        service.code_op(op, payload)
 
     def switch_to_code(conversation_id: str | None = None) -> None:
         global _ui_mode
@@ -2045,12 +2133,14 @@ def launch_chat_ui(
                 conversation_id=conversation_id,
                 store=store,
                 settings=code_settings,
-                send_op=service.code_op,
+                send_op=forward_code_op,
                 schedule=lambda callback: root.after(0, callback),
                 approval_callback=service.request_approval,
             )
         elif conversation_id:
             code_controller.load_conversation(conversation_id)
+        if code_controller.conv:
+            remember_opened(code_controller.conv["id"])
         service.code_op("show")
         service.code_op("focus_input")
         if entering_code:
@@ -2361,13 +2451,28 @@ def launch_chat_ui(
         "models": list(COMMON_GEMINI_MODELS),
         "model": model,
     })
-    recent_chats = store.list_conversations("chat")
-    if recent_chats:
-        apply_chat_conversation(recent_chats[0])
+    startup = prefs.get("startup_view", "new_chat")
+    restored = None
+    if start_mode != "code" and startup == "last_opened" and isinstance(last_opened, str):
+        if re.fullmatch(r"[A-Za-z0-9_-]+", last_opened):
+            restored = store.load_conversation(last_opened)
+            if restored and (restored.get("status", "active") != "active" or restored.get("id") != last_opened):
+                restored = None
+    if restored and restored.get("type") == "chat":
+        apply_chat_conversation(restored)
     else:
-        start_new_chat()
+        # The initial session is already blank. Avoid constructing it twice.
+        service.chat_op("clear")
+        refresh_context()
+        push_sidebar_rows()
+        push_skills()
     if start_mode == "code":
         switch_to_code()
+    elif startup == "new_code":
+        fresh = store.create_conversation("code", title=get_text("code_new_chat", lang))
+        switch_to_code(fresh["id"])
+    elif restored and restored.get("type") == "code":
+        switch_to_code(restored["id"])
     else:
         service.chat_op("show")
         service.chat_op("focus_input")

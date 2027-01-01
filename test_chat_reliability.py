@@ -222,6 +222,115 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_search_titles_messages_archive_and_refresh(self):
+        first = self.store.create_conversation("chat", "Travel")
+        self.store.append_message(first["id"], "assistant", "Đà Nẵng")
+        other = self.store.create_conversation("chat", "Books")
+        self.store.create_conversation("code", "Travel code")
+        self.event("sidebar_new", None)
+        sidebar = self.window.sidebar
+
+        def matches(query):
+            sidebar.search.setText(query)
+            return [sidebar.list.item(i).text() for i in range(sidebar.list.count())
+                    if not sidebar.list.item(i).isHidden()]
+
+        self.assertEqual(matches("travel"), ["Travel"])
+        self.assertEqual(matches(" ĐÀ NẴNG "), ["Travel"])
+        sidebar.search.returnPressed.emit()
+        self.assertEqual(sidebar._current, first["id"])
+        self.assertEqual(matches("missing"), [])
+        self.event("sidebar_status", (first["id"], "archived"))
+        self.assertEqual(matches("travel"), [])
+        self.event("sidebar_archived", True)
+        self.assertEqual(len(matches("travel")), 1)
+        with patch.object(self.store, "load_conversation", wraps=self.store.load_conversation) as load:
+            self.store.chat_rows(True)
+            load.assert_not_called()
+            self.store.save_conversation(dict(other, title="Renamed"))
+            self.assertIn("Renamed", [r["title"] for r in self.store.chat_rows()])
+            load.assert_called_once_with(other["id"])
+        self.store.delete_conversation(other["id"])
+        self.assertEqual(self.store.chat_rows(), [])
+
+    def test_startup_new_or_last_opened_not_last_modified(self):
+        first = self.store.create_conversation("chat", "Selected")
+        self.store.append_message(first["id"], "assistant", "Saved answer")
+        other = self.store.create_conversation("chat", "Newer")
+        self.event("sidebar_open", first["id"])
+        self.store.append_message(other["id"], "user", "Later message")
+        self.assertEqual(main.load_app_config()["last_opened"], first["id"])
+        with patch.object(main, "load_app_config", return_value=dict(main.load_app_config(), startup_view="new_chat")):
+            main.launch_chat_ui(self.client)
+            self.assertTrue(self.window._home)
+            self.assertIsNone(self.window.sidebar._current)
+        with patch.object(main, "load_app_config", return_value=dict(main.load_app_config(), startup_view="last_opened")):
+            main.launch_chat_ui(self.client)
+            self.assertEqual(self.window.sidebar._current, first["id"])
+            self.assertIn("Saved answer", self.window.transcript.toPlainText())
+            self.store.delete_conversation(first["id"])
+            main.launch_chat_ui(self.client)
+            self.assertTrue(self.window._home)
+        self.assertEqual(len(self.store.list_conversations("chat")), 1)
+
+    def test_new_code_startup_preserves_existing_and_warns(self):
+        old = self.store.create_conversation("code", "Existing")
+        config = dict(main.load_app_config(), startup_view="new_code")
+        with patch.object(main, "load_app_config", return_value=config), \
+                patch("gd_core.code_controller.CodeModeController") as controller:
+            controller.return_value.conv = None
+            main.launch_chat_ui(self.client)
+            fresh = self.store.load_conversation(controller.call_args.kwargs["conversation_id"])
+            self.assertNotEqual(fresh["id"], old["id"])
+            self.assertEqual(fresh["type"], "code")
+            self.assertEqual(fresh["messages"], [])
+            self.assertEqual(self.ui.notice.call_args.args[1], main.get_text("code_wip_warning"))
+            self.assertEqual(self.store.list_conversations("chat"), [])
+
+    def test_voice_reports_local_tool_and_result(self):
+        with patch("gd_core.voice.get_voice_assistant") as voice:
+            voice.return_value.listen_dynamic.return_value = "What time is it?"
+            self.event("mic", None)
+            self.thread.call_args.kwargs["target"]()
+        self.assertIn("get_current_time", self.window.tool_calls.toolTip())
+        self.assertIn("Completed", self.window.tool_calls.toolTip())
+        self.stream.assert_not_called()
+
+    def test_failed_tool_and_fallback_activity(self):
+        self.stream.side_effect = [OSError("unavailable"), [response(types.Part(text="finished"))]]
+        self.client.models.generate_content.return_value = response(tool("read_local_file", file_path="secret.txt"))
+        with patch.object(main, "execute_tool_call", return_value={"status":"FAILURE", "message":"secret"}):
+            self.submit("read")
+        labels = [c.args[1]["text"] for c in self.ui.chat_op.call_args_list if c.args[0] == "status"]
+        self.assertIn(main.get_text("stream_fallback"), labels)
+        self.assertIn("Failed", self.window.tool_calls.toolTip())
+        self.assertNotIn("secret", self.window.tool_calls.toolTip())
+
+    def test_tool_activity_safe_and_per_conversation(self):
+        self.assertEqual(set(main.TOOL_REGISTRY), set(main.CHAT_ACTIONS))
+        self.stream.side_effect = [
+            [response(tool("search_files", query="private-sentinel"))],
+            [response(types.Part(text="done"))],
+        ]
+        with patch.object(main, "execute_tool_call", return_value={"status":"SUCCESS", "message":"hidden-result"}):
+            self.submit("find it")
+        labels = [c.args[1]["text"] for c in self.ui.chat_op.call_args_list if c.args[0] == "status"]
+        self.assertIn("Finding files…", labels)
+        self.assertIn("Sending tool results…", labels)
+        self.assertIn("Writing reply…", labels)
+        details = self.window.tool_calls.toolTip()
+        self.assertIn("search_files", details)
+        self.assertIn("Completed", details)
+        self.assertNotIn("private-sentinel", details)
+        self.assertNotIn("hidden-result", details)
+        original = self.window.sidebar._current
+        self.event("sidebar_new", None)
+        self.assertTrue(self.window.tool_calls.isHidden())
+        self.submit("What time is it?")
+        self.assertIn("get_current_time", self.window.tool_calls.toolTip())
+        self.event("sidebar_open", original)
+        self.assertEqual(self.window.tool_calls.toolTip(), details)
+
     def test_effort_and_usage_follow_the_active_chat(self):
         reply = response(types.Part(text="finished"))
         reply.usage_metadata = SimpleNamespace(prompt_token_count=5000, candidates_token_count=12)

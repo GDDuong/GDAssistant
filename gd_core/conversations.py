@@ -30,9 +30,44 @@ class ConversationStore:
     def __init__(self, base_dir: Path | None = None) -> None:
         self.dir_path = Path(base_dir) if base_dir else default_history_dir()
         self.dir_path.mkdir(parents=True, exist_ok=True)
+        self._chat_index = {}
 
     def _path(self, conv_id: str) -> Path:
         return self.dir_path / f"{conv_id}.json"
+
+    def chat_rows(self, include_archived: bool = False) -> list[dict]:
+        """Refresh only changed files. Never write the search index to disk."""
+        index = {}
+        rows = []
+        with os.scandir(self.dir_path) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".json"):
+                    continue
+                try:
+                    stat = entry.stat()
+                    stamp = (stat.st_mtime_ns, stat.st_size)
+                    cached = self._chat_index.get(entry.name)
+                    if cached and cached[0] == stamp:
+                        row = cached[1]
+                    else:
+                        conv = self.load_conversation(entry.name[:-5])
+                        if not conv:
+                            continue
+                        row = None
+                        if conv.get("type") == "chat" and conv.get("id") == entry.name[:-5]:
+                            title = str(conv.get("title") or "...")
+                            messages = conv.get("messages") or []
+                            body = "\n".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
+                            row = {"id": conv["id"], "title": title, "status": conv.get("status", "active"),
+                                   "updated_at": str(conv.get("updated_at", "")),
+                                   "search": (title + "\n" + body).casefold()}
+                    index[entry.name] = (stamp, row)
+                    if row and (include_archived or row["status"] == "active"):
+                        rows.append(row)
+                except (OSError, TypeError):
+                    continue
+        self._chat_index = index
+        return sorted(rows, key=lambda row: row["updated_at"], reverse=True)
 
     def list_conversations(self, kind: str, include_archived: bool = False) -> list[dict[str, Any]]:
         """Return conversations of one kind, newest activity first."""
@@ -89,6 +124,7 @@ class ConversationStore:
     def save_conversation(self, conversation: dict[str, Any]) -> None:
         conversation["updated_at"] = _now()
         try:
+            self._chat_index.pop(f'{conversation["id"]}.json', None)
             with open(self._path(conversation["id"]), "w", encoding="utf-8") as f:
                 json.dump(conversation, f, indent=2, ensure_ascii=False)
         except Exception:

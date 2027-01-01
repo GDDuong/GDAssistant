@@ -4,6 +4,14 @@ All notable changes to GD Assistant are documented here.
 
 ## Unreleased
 
+### v0.8 preview
+
+- **Search conversations** by title or saved message in the Chat sidebar. Ctrl+K opens search even when the sidebar is collapsed. Enter opens the selected match and Esc clears the query. Enable Show archived to include archived chats.
+- **Startup** defaults to New Chat without saving an empty conversation. Under Settings → Technical, choose Last Opened to restore the selected Chat or Code conversation, or New Chat (Code Mode · WIP) to start a fresh Code conversation. Missing or archived history falls back to Home. Explicit Code launch flags still take priority.
+- **Activity** shows when Chat is waiting for Gemini, calling a tool, sending results or writing a response. Open Tool calls for the latest request’s tool names, outcomes and elapsed times. These details stay in memory during the session and exclude arguments and returned content.
+- **Performance** reuses unchanged history entries and avoids rebuilding an unchanged sidebar. Starting Chat no longer loads the latest transcript by default or creates a second blank session. Chat skips an unnecessary Skills scan when no Skills are active.
+- **Layout** keeps tool details above the composer and lets progress text wrap in narrow windows. Search, startup choices and activity labels support English and Vietnamese.
+
 <!-- Release checklist for every version
 Compare the full diff with the previous release on the same channel and review the QA results.
 Document every feature addition, behavior change and bug fix, including performance,

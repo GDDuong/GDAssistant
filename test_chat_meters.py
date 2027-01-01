@@ -59,6 +59,8 @@ class ChatMeters(unittest.TestCase):
             w.show()
             self.app.processEvents()
             self.assertTrue(w._context_check.isChecked())
+            self.assertEqual(w._startup_combo.currentData(), "new_chat")
+            w._startup_combo.setCurrentIndex(w._startup_combo.findData("last_opened"))
             self.assertEqual(w._effort_combo.currentData(), "high")
             w._model_combo.setEditText("custom")
             self.assertFalse(w._effort_combo.isEnabled())
@@ -68,6 +70,7 @@ class ChatMeters(unittest.TestCase):
             w.saved.connect(out.append)
             w._save()
             self.assertFalse(out[0]["show_context_meter"])
+            self.assertEqual(out[0]["startup_view"], "last_opened")
             self.assertEqual(out[0]["thinking_effort"], "default")
 
     def test_menu_and_context(self):
