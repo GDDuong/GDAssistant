@@ -112,6 +112,17 @@ class ChatUiTests(unittest.TestCase):
         self.assertIn("Completed", popup.actions()[0].defaultWidget().text())
         popup.close()
 
+    def test_escape_stops_only_active_reply(self):
+        w = self.chat()
+        events = []
+        w.event.connect(lambda *args: events.append(args))
+        QTest.keyClick(w.input_box, Qt.Key_Escape)
+        w.apply_op("send_mode", {"stop": True})
+        w.input_box.setPlainText("next")
+        QTest.keyClick(w.input_box, Qt.Key_Escape)
+        self.assertEqual(events.count(("stop", None)), 1)
+        self.assertEqual(w.input_box.toPlainText(), "next")
+
     def test_browser_links_survive_stream_and_theme_change(self):
         from PySide6.QtCore import QUrl
         w = self.chat()

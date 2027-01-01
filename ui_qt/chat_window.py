@@ -2158,6 +2158,14 @@ class ChatWindow(QWidget):
         self.send_button.style().unpolish(self.send_button)
         self.send_button.style().polish(self.send_button)
 
+    def keyPressEvent(self, event):
+        if (event.key() == Qt.Key_Escape and self._stop_mode
+                and hasattr(self, "reply_activity") and not event.isAutoRepeat()):
+            self.event.emit("stop", None)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _handle_send(self) -> None:
         if self._stop_mode:
             self.event.emit("stop", None)

@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Press Escape to stop the current reply without discarding your draft.
+
 - Pin and unpin chats from the sidebar menu. Pinned chats stay above other matches.
 
 - **Search conversations** by title or saved message in the Chat sidebar. Ctrl+K opens search even when the sidebar is collapsed. Enter opens the selected match and Esc clears the query. Enable Show archived to include archived chats.
