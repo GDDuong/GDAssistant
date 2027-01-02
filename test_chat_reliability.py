@@ -141,8 +141,22 @@ class ToolTests(unittest.TestCase):
 
         self.models.generate_content_stream.side_effect = [[response(tool("minimize_all"))], []]
         with patch.object(main, "confirm_action", side_effect=approve), patch.object(main, "minimize_all") as run:
-            self.session.ask_stream("minimize", lambda _: None, self.stop)
+            stages = []
+            self.session.ask_stream("minimize", lambda _: None, self.stop,
+                                    on_activity=lambda key, *_: stages.append(key))
         run.assert_not_called()
+        self.assertIn("tool_stopped", stages)
+        self.assertNotIn("tool_approved", stages)
+
+    def test_completed_action_is_not_reported_as_cancelled(self):
+        def finish():
+            self.stop.set()
+            return {"status": "SUCCESS"}
+
+        stages = []
+        with patch.object(main, "get_current_time", side_effect=finish):
+            main._run_chat_tool("get_current_time", {}, self.stop, lambda key, *_: stages.append(key))
+        self.assertEqual(stages, ["running_tool", "tool_success"])
 
     def test_old_memory_tool_payload_is_not_replayed_in_later_turns(self):
         main.remember_info("animal", "old-sentinel")
