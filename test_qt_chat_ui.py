@@ -391,6 +391,8 @@ class ChatUiTests(unittest.TestCase):
                 result = {"event": threading.Event(), "value": False}
                 service._chat_permission("<b>Example</b>", stop, result)
                 box, = [b for b in w.findChildren(QMessageBox) if b.isVisible()]
+                from ui_qt.dialog_style import build_stylesheet
+                self.assertEqual(box.styleSheet(), build_stylesheet(w._palette))
                 self.assertEqual(box.textFormat(), Qt.PlainText)
                 self.assertFalse(box.isModal())
                 self.assertEqual(box.defaultButton().text(), get_text("chat_block", "vi"))

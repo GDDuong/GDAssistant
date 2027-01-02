@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ui_qt.contrast import text_on
+from ui_qt.dialog_style import build_stylesheet
 
 from gd_core.translations import get_text
 from ui_qt.settings_window import ToggleSwitch
@@ -39,49 +39,6 @@ STEP_TITLES = (
     "wizard_step2_title",
     "wizard_step3_title",
 )
-
-
-def build_stylesheet(palette: dict[str, str]) -> str:
-    return f"""
-    #wizardRoot {{ background: {palette["background"]}; }}
-    QLabel {{ color: {palette["foreground"]}; }}
-    QLabel#heading {{ font-size: 14pt; font-weight: 700; }}
-    QLabel#sub {{ color: {palette["muted"]}; }}
-    QLabel#error {{ color: {palette["error"]}; }}
-    QLineEdit, QComboBox, QPlainTextEdit {{
-        background: {palette["input"]};
-        color: {palette["foreground"]};
-        border: 1px solid {palette["border"]};
-        border-radius: 8px;
-        padding: 6px 8px;
-        selection-background-color: {palette["accent"]};
-        selection-color: {text_on(palette["accent"])};
-    }}
-    QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 1px solid {palette["accent"]}; }}
-    QComboBox::drop-down {{ border: none; width: 22px; }}
-    QComboBox QAbstractItemView {{
-        background: {palette["input"]};
-        color: {palette["foreground"]};
-        border: 1px solid {palette["border"]};
-        selection-background-color: {palette["accent"]};
-        selection-color: {text_on(palette["accent"])};
-        outline: none;
-    }}
-    QRadioButton {{ color: {palette["foreground"]}; spacing: 8px; }}
-    QRadioButton::indicator {{ width: 14px; height: 14px; border: 2px solid {palette["border"]}; border-radius: 9px; background: {palette["input"]}; }}
-    QRadioButton::indicator:checked {{ background: white; border-color: {palette["accent"]}; }}
-    QPushButton {{
-        background: {palette["button"]};
-        color: {palette["foreground"]};
-        border: none;
-        border-radius: 8px;
-        padding: 8px 18px;
-    }}
-    QPushButton:hover {{ background: {palette["button_active"]}; }}
-    QPushButton#accent {{ background: {palette["accent"]}; color: {text_on(palette["accent"])}; font-weight: 600; }}
-    QPushButton#accent:hover {{ background: {palette["accent_active"]}; color: {text_on(palette["accent_active"])}; }}
-    QPushButton#choice {{ padding: 10px 18px; }}
-    """
 
 
 class WizardDialog(QDialog):

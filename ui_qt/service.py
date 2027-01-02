@@ -299,7 +299,7 @@ class QtUiService:
 
     def _chat_permission(self, prompt: str, stop_event, completion: dict) -> None:
         from gd_core.translations import get_text
-        from ui_qt.skills_window import build_stylesheet
+        from ui_qt.dialog_style import build_stylesheet
 
         window = self._chat_window
         if window is None or (stop_event and stop_event.is_set()):
@@ -309,7 +309,7 @@ class QtUiService:
         box = QMessageBox(window)
         box.setAttribute(Qt.WA_DeleteOnClose)
         box.setObjectName("chatPermission")
-        box.setStyleSheet(build_stylesheet(window._palette).replace("#skillsRoot", "#chatPermission"))
+        box.setStyleSheet(build_stylesheet(window._palette))
         box.setWindowTitle("GD Assistant")
         box.setTextFormat(Qt.PlainText)
         box.setText(get_text("chat_confirm", lang))
