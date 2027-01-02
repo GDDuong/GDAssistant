@@ -10,9 +10,9 @@ def check(exe):
     modules = archive.open_embedded_archive("PYZ.pyz").toc
     files = {name.replace("\\", "/") for name in archive.toc}
     required = {"tkinter", "tkinter.ttk", "tkinter.messagebox", "ui_tk.mdrender",
-                "gd_core.chat_models", "ui_qt.chat_window", "ui_qt.greetings", "ui_qt.code_window", "gd_core.providers", "faster_whisper"}
+                "gd_core.chat_models", "ui_qt.chat_window", "ui_qt.greetings", "ui_qt.help_window", "ui_qt.code_window", "gd_core.providers", "faster_whisper"}
     assert not required.difference(modules), required.difference(modules)
-    for name in ("_tkinter.pyd", "pyi_rth__tkinter", "tcl90.dll", "tcl9tk90.dll",
+    for name in ("LICENSE", "_tkinter.pyd", "pyi_rth__tkinter", "tcl90.dll", "tcl9tk90.dll",
                  "_tcl_data/init.tcl", "_tk_data/tk.tcl"):
         assert name in files, name
     for module in ("hf_xet", "PIL._avif", "lxml"):

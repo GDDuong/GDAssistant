@@ -123,6 +123,15 @@ class ChatUiTests(unittest.TestCase):
         self.assertEqual(events.count(("stop", None)), 1)
         self.assertEqual(w.input_box.toPlainText(), "next")
 
+    def test_help_tabs(self):
+        w = self.chat()
+        w.help_button.click()
+        tabs = w.help_window.tabs
+        self.assertEqual(tabs.count(), 4)
+        self.assertIn("get_current_time", tabs.widget(2).toPlainText())
+        self.assertIn("MIT License", tabs.widget(3).toPlainText())
+        w.help_window.close()
+
     def test_copy_buttons_and_blocks(self):
         from ui_qt.message_actions import code_blocks
         w = self.chat()

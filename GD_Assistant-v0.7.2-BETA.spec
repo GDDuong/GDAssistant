@@ -18,7 +18,7 @@ if sys.platform == 'win32' and _tkinter.TCL_VERSION == _tkinter.TK_VERSION == '9
                 archive.extractall(runtime)
             os.environ[name.upper() + '_LIBRARY'] = str(runtime / (name + '_library'))
 
-datas = []
+datas = [("LICENSE", ".")]
 binaries = []
 hiddenimports = ['pyttsx3.drivers', 'pyttsx3.drivers.sapi5']
 tmp_ret = collect_all('faster_whisper')

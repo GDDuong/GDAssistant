@@ -984,6 +984,10 @@ class ChatWindow(QWidget):
         root_layout.setSpacing(10)
 
         self._header = HeaderBar(self._lang)
+        self.help_button = QPushButton(get_text("help", self._lang))
+        self.help_button.setObjectName("headerButton")
+        self.help_button.clicked.connect(self.open_help)
+        self._header.layout().insertWidget(2, self.help_button)
         self._header.menuRequested.connect(
             lambda kind, rects: self.event.emit("menu", {"kind": kind, "rects": rects})
         )
@@ -1636,13 +1640,18 @@ class ChatWindow(QWidget):
             if button.isVisible() and self._global_rect(button).contains(point):
                 return hit
         if self._global_rect(self._header).contains(point):
-            if any(self._global_rect(button).contains(point) for button in (
-                self._header.file_button, self._header.mode_button,
-            )):
+            if any(self._global_rect(button).contains(point) for button in self._header.findChildren(QPushButton)):
                 return None
             # Native caption hit tests keep Aero Snap and Snap Layouts in Windows' hands.
             return HTCAPTION
         return None
+
+    def open_help(self):
+        from ui_qt.help_window import HelpWindow
+        if not getattr(self, "help_window", None):
+            self.help_window = HelpWindow(self, self._lang, self._palette)
+        self.help_window.show()
+        self.help_window.raise_()
 
     def _native_caption_action(self, hit: int) -> bool:
         if hit == HTMINBUTTON:
