@@ -83,7 +83,7 @@ class MessageActions:
             row.move(x, y)
             row.setVisible(-row.height() < y < viewport.height())
 
-    def add(self, text, user=False):
+    def add(self, text, user=False, failed=False):
         if user:
             self.prompt += 1
         if not text:
@@ -131,7 +131,7 @@ class MessageActions:
             if blocks:
                 button("copy_code", choose_code)
             if index >= 0:
-                replay = button("regenerate", lambda _: self.replay(index))
+                replay = button("retry" if failed else "regenerate", lambda _: self.replay(index))
                 replay.setProperty("resend", True)
                 replay.setEnabled(self.enabled)
         row.adjustSize()

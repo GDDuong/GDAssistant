@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Show actionable API errors and offer Retry on failed replies.
+
 - Regenerate a reply in a separate chat with confirmation before repeating tool actions.
 
 - Edit and resend a prompt in a new chat with the preceding conversation intact. Files are not reattached automatically.

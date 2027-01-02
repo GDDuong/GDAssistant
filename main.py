@@ -1880,7 +1880,7 @@ def launch_chat_ui(
             reply = get_text("reply_interrupted", lang)
         except Exception as error:
             request_failed = True
-            reply = get_text("request_failed", lang).format(error=friendly_error(error))
+            reply = get_text("request_failed", lang).format(error=friendly_error(error, lang))
 
         def finish():
             if turns.get(conv_id) is not turn:
@@ -1896,7 +1896,7 @@ def launch_chat_ui(
             partial = request_failed and bool(turn.pieces)
             service.chat_op("stream_finish", {
                 "text": ("\n\n" if partial else "") + reply,
-                "markdown": not request_failed, "append": partial,
+                "failed": request_failed, "markdown": not request_failed, "append": partial,
             })
             refresh_context()
             sync_composer()
@@ -2042,7 +2042,7 @@ def launch_chat_ui(
             if orb is not None:
                 orb.hide()
             message = (get_text("microphone_failed", lang) if recording else
-                       get_text("voice_request_failed", lang).format(error=friendly_error(error)))
+                       get_text("voice_request_failed", lang).format(error=friendly_error(error, lang)))
             root.after(0, lambda: add_message("GD", message) if session is request_session else None)
         finally:
             def restore_ui():
@@ -2513,19 +2513,28 @@ def launch_chat_ui(
         service.chat_op("focus_input")
     root.mainloop()
 
-def friendly_error(error: Exception) -> str:
+def friendly_error(error: Exception, lang="en") -> str:
     if isinstance(error, ChatStreamInterrupted):
-        return "Reply interrupted before completion. Please try again."
+        return get_text("reply_interrupted", lang)
+    code = str(getattr(error, "code", None) or getattr(error, "status_code", None)
+               or getattr(getattr(error, "response", None), "status_code", ""))
     message = str(error).lower()
-    if "api key" in message or "unauth" in message or "permission" in message:
-        return "check that GEMINI_API_KEY is valid and has Gemini API access."
-    if "rate" in message or "resource exhausted" in message or "429" in message:
-        return "rate limit reached; wait a moment and try again."
-    if "servererror" in type(error).__name__.lower() or any(status in message for status in ("500", "502", "503", "504")):
-        return "Gemini is temporarily unavailable. Wait a few seconds, then retry your message."
-    if "network" in message or "connection" in message or "timeout" in message:
-        return "network error; check your connection and try again."
-    return "Gemini could not complete that request. Please try again."
+    if code in ("401", "403") or any(x in message for x in ("api key", "api_key_invalid", "unauth", "permission")):
+        key = "api_access"
+    elif code == "429" or any(x in message for x in ("rate limit", "resource exhausted", "429")):
+        key = "api_limit"
+    elif code == "404":
+        key = "api_model"
+    elif code == "400":
+        key = "api_input"
+    elif code.startswith("5") or "servererror" in type(error).__name__.lower() or any(x in message for x in ("500", "502", "503", "504")):
+        key = "api_down"
+    elif isinstance(error, (TimeoutError, ConnectionError)) or any(x in message for x in ("network", "connection", "timeout")):
+        key = "api_network"
+    else:
+        key = "api_other"
+    return get_text(key, lang)
+
 
 def cleanup_temp_files() -> None:
     app_dir = str(get_app_dir())

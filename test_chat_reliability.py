@@ -222,6 +222,18 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_retry_after_quota_error(self):
+        from PySide6.QtWidgets import QPushButton
+        error = RuntimeError("sensitive-detail")
+        error.code = 429
+        self.stream.side_effect = self.client.models.generate_content.side_effect = error
+        self.submit("try again")
+        text = self.window.transcript.toPlainText()
+        self.assertIn("quota", text)
+        self.assertNotIn("sensitive-detail", text)
+        buttons = self.window.actions_bar.rows[-1][1].findChildren(QPushButton)
+        self.assertIn("Retry", [b.text() for b in buttons])
+
     def test_regenerate_in_new_branch(self):
         self.submit("again")
         source = self.window.sidebar._current

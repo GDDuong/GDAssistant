@@ -1790,7 +1790,7 @@ class ChatWindow(QWidget):
         elif op == "stream_finish":
             self._stream_finish(
                 str(data.get("text", "")), bool(data.get("markdown")),
-                bool(data.get("append")),
+                bool(data.get("append")), failed=bool(data.get("failed")),
             )
         elif op == "inputs":
             self.actions_bar.set_enabled(bool(data.get("enabled", True)))
@@ -1973,7 +1973,7 @@ class ChatWindow(QWidget):
             cursor.setCharFormat(QTextCharFormat())
             block = block.previous()
 
-    def _append_message(self, speaker: str, text: str, markdown: bool) -> None:
+    def _append_message(self, speaker: str, text: str, markdown: bool, failed=False) -> None:
         self._show_chat()
         cursor = self._transcript_cursor()
         if speaker.lower().startswith("you"):
@@ -1985,7 +1985,7 @@ class ChatWindow(QWidget):
         cursor.insertText("\n\n")
         self._reset_tail_formats()
         if hasattr(self, "actions_bar"):
-            self.actions_bar.add(text, speaker.lower().startswith("you"))
+            self.actions_bar.add(text, speaker.lower().startswith("you"), failed=failed)
         self._scroll_end()
 
     def _bubble_max_width(self) -> int:
@@ -2128,7 +2128,7 @@ class ChatWindow(QWidget):
         self._insert_markdown(cursor, text)
         self._scroll_end()
 
-    def _stream_finish(self, text: str, markdown: bool, append: bool) -> None:
+    def _stream_finish(self, text: str, markdown: bool, append: bool, failed=False) -> None:
         cursor = self._transcript_cursor()
         if self._streaming:
             if not append:
@@ -2142,13 +2142,13 @@ class ChatWindow(QWidget):
                 else:
                     self._insert_mentions(cursor, text)
         elif text:
-            self._append_message("GD", text, markdown)
+            self._append_message("GD", text, markdown, failed=failed)
             self._streaming = False
             return
         cursor.insertText("\n\n")
         self._reset_tail_formats()
         if hasattr(self, "actions_bar"):
-            self.actions_bar.add(text)
+            self.actions_bar.add(text, failed=failed)
         self._streaming = False
         self._scroll_end()
 
