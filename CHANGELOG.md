@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Replaced the secondary Tk setup wizard with a masked terminal fallback that preserves the existing profile when Qt is unavailable.
+
 - Moved the tray to Qt with localized open and exit actions and click-to-restore.
 
 - Show tool requests, approvals, blocks and outcomes without logging arguments or results. Stop does not undo completed actions.

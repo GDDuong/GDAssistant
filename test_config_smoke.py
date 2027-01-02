@@ -81,6 +81,19 @@ def test_environment_key_wins():
     del os.environ["GEMINI_API_KEY"]
 
 
+def test_cli_setup_without_qt_or_tk():
+    from unittest.mock import patch
+    fresh()
+    cfg = main.load_app_config()
+    with patch.object(sys.stdin, "isatty", return_value=True), patch("getpass.getpass", return_value=" dummy "), patch("builtins.input", return_value=""):
+        result = main.console_setup(cfg, "test-model")
+        assert result == {**cfg, "model": "test-model", "api_key": "dummy"}
+        assert "api_key" not in cfg
+    with patch.object(sys.stdin, "isatty", return_value=True), patch("getpass.getpass", side_effect=KeyboardInterrupt):
+        assert main.console_setup(cfg, "test-model") is None
+    assert not main.API_CONFIG_PATH.exists()
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in tests:

@@ -704,288 +704,21 @@ def save_api_key(api_key: str) -> None:
     config_data["gemini_api_key"] = api_key.strip()
     API_CONFIG_PATH.write_text(json.dumps(config_data, indent=4), encoding="utf-8")
 
-def apply_combobox_style(window_root: Any, palette: dict[str, str]) -> None:
-    """Style editable Combobox controls and their popup lists on Windows."""
-    from tkinter import ttk
-
-    style = ttk.Style(window_root)
-    try:
-        style.theme_use("clam")
-    except Exception:
-        pass
-    style.configure(
-        "GDAssistant.TCombobox",
-        fieldbackground=palette["input"],
-        background=palette["button"],
-        foreground=palette["foreground"],
-        arrowcolor=palette["foreground"],
-        bordercolor=palette["border"],
-        lightcolor=palette["border"],
-        darkcolor=palette["border"],
-    )
-    style.map(
-        "GDAssistant.TCombobox",
-        fieldbackground=[("disabled", palette["panel"]), ("readonly", palette["input"])],
-        foreground=[("disabled", palette["muted"])],
-        selectbackground=[("readonly", palette["accent"])],
-        selectforeground=[("readonly", "#ffffff")],
-    )
-    window_root.option_add("*TCombobox*Listbox.background", palette["panel"])
-    window_root.option_add("*TCombobox*Listbox.foreground", palette["foreground"])
-    window_root.option_add("*TCombobox*Listbox.selectBackground", palette["accent"])
-    window_root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
-
-def open_wizard_window(title: str, geometry: str, theme: str) -> tuple[Any, dict[str, str]]:
-    """Create one themed setup-wizard window and return it with its palette."""
-    import tkinter as tk
-
-    palette = get_theme(theme)
-    root = tk.Tk()
-    root.title(title)
-    root.geometry(geometry)
-    root.resizable(False, False)
-    root.configure(padx=20, pady=20, bg=palette["background"])
-    apply_combobox_style(root, palette)
-    return root, palette
-
-def run_setup_wizard_lang() -> str | None:
-    """Wizard Step 0: Language Selection."""
-    import tkinter as tk
-    result = {"lang": None, "success": False}
-
-    root, colors = open_wizard_window(get_text("wizard_lang_title", "en"), "400x200", "light")
-
-    label_options = {"bg": colors["background"], "fg": colors["foreground"]}
-    tk.Label(root, text=get_text("wizard_lang_heading", "en"), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
-    tk.Label(root, text=get_text("wizard_lang_sub", "en"), font=("Arial", 9), **label_options).pack(anchor="w", pady=(0, 15))
-
-    def on_select(lang_code):
-        result["lang"] = lang_code
-        result["success"] = True
-        root.destroy()
-
-    tk.Button(root, text="English", command=lambda: on_select("en"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
-    tk.Button(root, text="Tiếng Việt", command=lambda: on_select("vi"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
-
-    root.mainloop()
-    return result["lang"] if result["success"] else None
-
-def run_setup_wizard_step1(lang: str, theme: str = DEFAULT_THEME) -> tuple[str, str, str, bool] | None:
-    """Wizard Step 2: Input API key and choose the chat/code models."""
-    import tkinter as tk
-    from tkinter import messagebox
-    from tkinter import ttk
-    result = {"key": "", "model": DEFAULT_MODEL, "code_model": DEFAULT_CODE_MODEL, "share": True, "success": False}
-
-    root, colors = open_wizard_window(get_text("wizard_step1_title", lang), "460x400", theme)
-
-    label_options = {"bg": colors["background"], "fg": colors["foreground"]}
-    entry_options = {
-        "bg": colors["input"],
-        "fg": colors["foreground"],
-        "insertbackground": colors["foreground"],
-        "highlightbackground": colors["border"],
-        "highlightcolor": colors["accent"],
-    }
-
-    tk.Label(root, text=get_text("wizard_step1_heading", lang), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
-    tk.Label(root, text=get_text("wizard_step1_sub", lang), font=("Arial", 9), **label_options).pack(anchor="w", pady=(0, 10))
-
-    tk.Label(root, text=get_text("api_key_label", lang), font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-    entry_box = tk.Entry(root, width=52, show="*", **entry_options)
-    entry_box.pack(anchor="w", pady=(3, 10))
-    entry_box.focus_set()
-
-    tk.Label(root, text=get_text("chat_model_label", lang), font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-    model_entry = ttk.Combobox(root, width=52, values=COMMON_GEMINI_MODELS, state="normal", style="GDAssistant.TCombobox")
-    model_entry.set(DEFAULT_MODEL)
-    model_entry.pack(anchor="w", pady=(3, 6))
-
-    share_var = tk.BooleanVar(value=True)
-    share_check = tk.Checkbutton(
-        root,
-        text=get_text("share_models_label", lang),
-        variable=share_var,
-        bg=colors["background"],
-        fg=colors["foreground"],
-        activebackground=colors["background"],
-        activeforeground=colors["foreground"],
-        selectcolor=colors["input"],
-        justify=tk.LEFT,
-        wraplength=420,
-    )
-    share_check.pack(anchor="w", pady=(0, 6))
-
-    tk.Label(root, text=get_text("code_model_label", lang), font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-    code_model_entry = ttk.Combobox(root, width=52, values=COMMON_GEMINI_MODELS, state="normal", style="GDAssistant.TCombobox")
-    code_model_entry.set(DEFAULT_CODE_MODEL)
-    code_model_entry.pack(anchor="w", pady=(3, 15))
-
-    def update_code_model_state() -> None:
-        code_model_entry.configure(state=tk.DISABLED if share_var.get() else "normal")
-
-    share_check.configure(command=update_code_model_state)
-    update_code_model_state()
-
-    def on_confirm():
-        entered_key = entry_box.get().strip()
-        if not entered_key:
-            messagebox.showerror("Error", get_text("err_empty_key", lang), parent=root)
-            return
-        result["key"] = entered_key
-        result["model"] = model_entry.get().strip() or DEFAULT_MODEL
-        result["code_model"] = code_model_entry.get().strip() or DEFAULT_CODE_MODEL
-        result["share"] = share_var.get()
-        result["success"] = True
-        root.destroy()
-
-    tk.Button(
-        root,
-        text=get_text("btn_next", lang),
-        command=on_confirm,
-        bg=colors["accent"],
-        fg="#ffffff",
-        activebackground=colors["accent_active"],
-        activeforeground="#ffffff",
-        width=16,
-    ).pack(anchor="e")
-    root.mainloop()
-    if not result["success"]:
+def console_setup(config, model):
+    """Keep CLI setup available when the desktop service cannot start."""
+    from getpass import getpass
+    if not sys.stdin or not sys.stdin.isatty():
+        print("Set GEMINI_API_KEY or run setup in an interactive terminal.", file=sys.stderr)
         return None
-    return (result["key"], result["model"], result["code_model"], result["share"])
+    try:
+        key = getpass("Gemini API key: ").strip()
+        if not key:
+            return None
+        selected = input(f"Gemini model [{model}]: ").strip() or model
+    except (EOFError, KeyboardInterrupt):
+        return None
+    return {**config, "api_key": key, "model": selected}
 
-def run_setup_wizard_theme(lang: str) -> str | None:
-    """Wizard Step 1: Pick the interface theme."""
-    import tkinter as tk
-    result = {"theme": DEFAULT_THEME, "success": False}
-
-    root, colors = open_wizard_window(get_text("wizard_prefs_title", lang), "400x240", "light")
-
-    label_options = {"bg": colors["background"], "fg": colors["foreground"]}
-    tk.Label(root, text=get_text("wizard_prefs_heading", lang), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
-    tk.Label(root, text=get_text("wizard_prefs_sub", lang), font=("Arial", 9), **label_options).pack(anchor="w", pady=(0, 15))
-
-    def on_select(choice: str) -> None:
-        result["theme"] = choice
-        result["success"] = True
-        root.destroy()
-
-    # Light is the recommended default, so it leads and takes initial focus.
-    light_btn = tk.Button(root, text=get_text("appearance_light", lang), command=lambda: on_select("light"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20)
-    light_btn.pack(pady=5)
-    light_btn.focus_set()
-    tk.Button(root, text=get_text("appearance_dark", lang), command=lambda: on_select("dark"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
-    tk.Button(root, text=get_text("appearance_oled", lang), command=lambda: on_select("oled"), bg=colors["accent"], fg="#ffffff", activebackground=colors["accent_active"], activeforeground="#ffffff", width=20).pack(pady=5)
-
-    root.bind("<Return>", lambda _event: on_select("light"))
-    root.mainloop()
-    return result["theme"] if result["success"] else None
-
-def run_setup_wizard_step2(lang: str, theme: str = DEFAULT_THEME) -> tuple[str, int | None] | None:
-    """Wizard Step 3: Choose the microphone and configure keybinds."""
-    import tkinter as tk
-    from tkinter import ttk
-    hotkey_holder = {"hotkey": DEFAULT_HOTKEY, "device": None, "success": False}
-
-    root, colors = open_wizard_window(get_text("wizard_step2_title", lang), "460x300", theme)
-
-    label_options = {"bg": colors["background"], "fg": colors["foreground"]}
-    entry_options = {
-        "bg": colors["input"],
-        "fg": colors["foreground"],
-        "insertbackground": colors["foreground"],
-        "highlightbackground": colors["border"],
-        "highlightcolor": colors["accent"],
-    }
-
-    tk.Label(root, text=get_text("wizard_step2_heading", lang), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
-    tk.Label(root, text=get_text("wizard_step2_sub", lang), font=("Arial", 9), **label_options).pack(anchor="w", pady=(0, 15))
-
-    from gd_core.voice import get_input_devices
-
-    tk.Label(root, text=get_text("settings_mic_label", lang), font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-    mic_devices = get_input_devices()
-    mic_values = [get_text("mic_default_option", lang)] + [name for _, name in mic_devices]
-    mic_entry = ttk.Combobox(root, width=52, values=mic_values, state="readonly", style="GDAssistant.TCombobox")
-    mic_position = 0
-    stored_device = load_app_config().get("voice_device")
-    for position, (device_index, _) in enumerate(mic_devices, start=1):
-        if device_index == stored_device:
-            mic_position = position
-            break
-    mic_entry.current(mic_position)
-    mic_entry.pack(anchor="w", pady=(3, 10))
-
-    tk.Label(root, text=get_text("hotkey_label", lang), font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-    hotkey_entry = tk.Entry(root, width=52, **entry_options)
-    hotkey_entry.insert(0, DEFAULT_HOTKEY)
-    hotkey_entry.pack(anchor="w", pady=(3, 20))
-    hotkey_entry.focus_set()
-
-    def on_save():
-        mic_choice = mic_entry.current()
-        val = hotkey_entry.get().strip()
-        if not val or val == DEFAULT_HOTKEY:
-            val = DEFAULT_HOTKEY
-        hotkey_holder["hotkey"] = val
-        hotkey_holder["device"] = None if mic_choice <= 0 else mic_devices[mic_choice - 1][0]
-        hotkey_holder["success"] = True
-        root.destroy()
-
-    tk.Button(
-        root,
-        text=get_text("btn_next", lang),
-        command=on_save,
-        bg=colors["accent"],
-        fg="#ffffff",
-        activebackground=colors["accent_active"],
-        activeforeground="#ffffff",
-        width=16,
-    ).pack(anchor="e")
-    root.mainloop()
-    return (hotkey_holder["hotkey"], hotkey_holder["device"]) if hotkey_holder["success"] else None
-
-def run_setup_wizard_step3(lang: str, theme: str = DEFAULT_THEME) -> str | None:
-    """Wizard Step 4: Configure Custom Personality."""
-    import tkinter as tk
-    result = {"personality": "", "success": False}
-
-    root, colors = open_wizard_window(get_text("wizard_step3_title", lang), "460x320", theme)
-
-    label_options = {"bg": colors["background"], "fg": colors["foreground"]}
-    entry_options = {
-        "bg": colors["input"],
-        "fg": colors["foreground"],
-        "insertbackground": colors["foreground"],
-        "highlightbackground": colors["border"],
-        "highlightcolor": colors["accent"],
-    }
-
-    tk.Label(root, text=get_text("wizard_step3_heading", lang), font=("Arial", 14, "bold"), **label_options).pack(anchor="w", pady=(0, 5))
-    tk.Label(root, text=get_text("wizard_step3_sub", lang), font=("Arial", 9), justify="left", **label_options).pack(anchor="w", pady=(0, 15))
-
-    tk.Label(root, text=get_text("personality_label", lang), font=("Arial", 9, "bold"), **label_options).pack(anchor="w")
-    pers_text = tk.Text(root, height=5, width=52, **entry_options)
-    pers_text.pack(anchor="w", pady=(3, 15))
-    pers_text.focus_set()
-
-    def on_finish():
-        result["personality"] = pers_text.get("1.0", tk.END).strip()
-        result["success"] = True
-        root.destroy()
-
-    tk.Button(
-        root,
-        text=get_text("btn_finish", lang),
-        command=on_finish,
-        bg=colors["accent"],
-        fg="#ffffff",
-        activebackground=colors["accent_active"],
-        activeforeground="#ffffff",
-        width=16,
-    ).pack(anchor="e")
-    root.mainloop()
-    return result["personality"] if result["success"] else None
 
 def load_client(api_key: str) -> Any:
     try:
@@ -2632,8 +2365,7 @@ def main() -> int:
     personality = app_config.get("personality", DEFAULT_PERSONALITY)
 
     if not api_key or arguments.firstboot:
-        # Desktop setup uses the same Qt service as Chat. Keep the legacy
-        # fallback for command-line sessions on machines without PySide.
+        # The terminal fallback never opens a second GUI toolkit.
         wizard_data: dict | None = None
         qt_wizard_ok = False
         try:
@@ -2662,33 +2394,8 @@ def main() -> int:
             if not (arguments.terminal or arguments.voice or arguments.code):
                 startup_notice(get_text("qt_required_msg", lang))
                 return 2
-            lang_res = run_setup_wizard_lang()
-            if not lang_res: return 2
-            lang = lang_res
-
-            theme_res = run_setup_wizard_theme(lang)
-            if theme_res is None: return 2
-            theme = theme_res
-
-            step1_res = run_setup_wizard_step1(lang, theme)
-            if not step1_res: return 2
-            api_key, model, code_model, share_models = step1_res
-            save_api_key(api_key)
-
-            step2_res = run_setup_wizard_step2(lang, theme)
-            if not step2_res: return 2
-            hotkey, voice_device = step2_res
-
-            pers_res = run_setup_wizard_step3(lang, theme)
-            if pers_res is None: return 2
-            personality = pers_res
-            wizard_data = {
-                "language": lang, "theme": theme, "window_opacity": 0.93,
-                "api_key": api_key, "model": model, "code_model": code_model,
-                "share_chat_code_model": share_models, "hotkey": hotkey,
-                "voice_device": voice_device, "personality": personality,
-            }
-        elif wizard_data is None:
+            wizard_data = console_setup(app_config, model)
+        if wizard_data is None:
             return 2
 
         lang = wizard_data["language"]
