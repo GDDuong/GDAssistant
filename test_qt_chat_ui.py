@@ -153,6 +153,26 @@ class ChatUiTests(unittest.TestCase):
         self.assertIn("MIT License", tabs.widget(3).toPlainText())
         w.help_window.close()
 
+    def test_localized_tray_restore_and_exit(self):
+        from ui_qt.tray import AssistantTray
+        w = self.chat()
+        w.hide()
+        exited = []
+        tray = AssistantTray("Test", "vi", w.show, lambda: exited.append(True))
+        self.addCleanup(tray.hide)
+        self.assertEqual(tray.quit_action.text(), get_text("menu_exit", "vi"))
+        self.assertEqual(tray.menu.defaultAction().text(), get_text("tray_open", "vi"))
+        tray.activated.emit(tray.ActivationReason.Context)
+        self.assertFalse(w.isVisible())
+        tray.activated.emit(tray.ActivationReason.Trigger)
+        self.assertTrue(w.isVisible())
+        w.hide()
+        tray.open_action.trigger()
+        self.assertTrue(w.isVisible())
+        tray.quit_action.trigger()
+        self.assertEqual(exited, [True])
+        self.assertFalse(tray.isVisible())
+
     def test_vector_message_controls(self):
         for lang, theme in (("vi", "light"), ("en", "dark")):
             w = self.chat(lang, theme)

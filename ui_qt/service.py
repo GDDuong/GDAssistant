@@ -15,6 +15,7 @@ from ui_qt.menu import PopupMenu
 from ui_qt.motion import tick_interval_ms
 from ui_qt.overlay import VoiceBubble
 from ui_qt.settings_window import SettingsWindow
+from ui_qt.tray import AssistantTray
 from ui_qt.wizard import WizardDialog
 
 # How long the answer pill stays up after a turn finishes speaking.
@@ -38,6 +39,7 @@ class _Bridge(QObject):
     codeRaiseRequested = Signal()
     chatPermissionRequested = Signal(str, object, object)
     approvalRequested = Signal(str, str, object)
+    trayRequested = Signal(str, str, object, object)
     wizardRequested = Signal(dict, object)
 
 
@@ -91,6 +93,7 @@ class QtUiService:
         bridge.codeRaiseRequested.connect(self._apply_code_raise)
         bridge.chatPermissionRequested.connect(self._chat_permission)
         bridge.approvalRequested.connect(self._apply_approval)
+        bridge.trayRequested.connect(self._apply_tray)
         bridge.wizardRequested.connect(self._apply_wizard)
         self._bridge = bridge
         bubble = VoiceBubble(reduced_motion=self._reduced_motion)
@@ -202,6 +205,14 @@ class QtUiService:
     def _forget_skills_window(self, window) -> None:
         if self._skills_window is window:
             self._skills_window = None
+
+    def install_tray(self, title, lang, restore, quit_app):
+        self._ensure_running()
+        self._bridge.trayRequested.emit(title, lang, restore, quit_app)
+
+    def _apply_tray(self, title, lang, restore, quit_app):
+        self._tray = AssistantTray(title, lang, restore, quit_app)
+        self._tray.show()
 
     def _apply_wizard(self, payload: dict, completion: dict) -> None:
         # Runs on the Qt thread; the controller blocks on completion["event"].

@@ -25,7 +25,6 @@ from gd_core.skills import SkillManager
 from gd_core.translations import CHAT_ACTIONS, get_text
 from ui_tk.mdrender import strip_markdown
 from ui_tk.themes import get_theme, is_hex_color
-from ui_tk.tray import TrayDaemon
 
 from gd_core.local_tools import (
     BLOCKED_HOTKEYS,
@@ -2767,13 +2766,11 @@ def main() -> int:
                 return
             log_debug("[QT] desktop service unavailable")
 
-        tray_daemon = TrayDaemon(
-            on_open_chat=open_gui_safely,
-            on_quit=lambda: os._exit(0),
-            app_name=APP_NAME,
-            app_version=APP_VERSION,
-        )
-        threading.Thread(target=tray_daemon.run_tray, daemon=True).start()
+        service = get_qt_service()
+        if service is None:
+            startup_notice(get_text("qt_required_msg", lang))
+            return 2
+        service.install_tray(f"{APP_NAME} {APP_VERSION}", lang, open_gui_safely, lambda: os._exit(0))
 
         register_hotkey("open", hotkey, open_gui_safely)
 

@@ -8,7 +8,7 @@ Verified on this machine; record is point-in-time — re-check versions after an
 - **Python:** project developed/tested on **CPython 3.14.7** (`python --version`). `requirements.txt` lower bounds also allow 3.10+, but the codebase uses `tomllib` (3.11+) with a guarded fallback and 3.10-style typing; the maintained path is 3.14.
 - **Qt:** **PySide6 6.11.2** installed (`requirements.txt` pins `PySide6>=6.8.0`). Rule: PySide6 (LGPL), never PyQt6, never QtWebEngine.
 
-Dependencies (`requirements.txt`): `google-genai`, `pyautogui`, `pillow`, `psutil`, `numpy`, `pyttsx3`, `sounddevice`, `pystray`, `keyboard`, `faster-whisper`, `edge-tts`, `PySide6`.
+Dependencies (`requirements.txt`): `google-genai`, `pyautogui`, `pillow`, `psutil`, `numpy`, `pyttsx3`, `sounddevice`, `keyboard`, `faster-whisper`, `edge-tts`, `PySide6`.
 
 **No lockfile exists** (no `requirements.lock` / `poetry.lock` / `Pipfile.lock`). Exact reproduction relies on the `>=` lower bounds plus whatever PyPI serves — not byte-pinned. State this limitation when reproducing environments.
 
