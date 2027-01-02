@@ -22,10 +22,15 @@ Use this sequence for planning. Sections 1–9 retain the original roadmap and h
 
 ### v0.8 · Finish desktop parity and make actions understandable
 
-- [ ] Complete keyboard navigation and visible focus. Add a discoverable conversation actions menu and search by title and message. Ensure search respects the archive filter and never changes the selected chat on its own.
-- [ ] Replace the separate tray implementation with a localized Qt tray menu after testing restore, exit and Explorer restart. Unify the first-run, settings and permission dialogs. Retire Tcl/Tk only after the CLI fallback and legacy dependencies have a tested replacement.
-- [ ] Add a tool activity view showing requested, approved, blocked, cancelled and completed actions. Keep sensitive arguments out of logs and make the difference between stopping a reply and undoing an action clear.
-- [ ] Add offline Windows CI for Chat, settings, UI layout, packaging and profile compatibility. Keep live provider checks opt-in.
+- [x] Add keyboard navigation, visible focus and a discoverable conversation actions menu. Search titles and messages with the archive filter and preserve the open chat until activation.
+- [x] Move the localized tray into Qt, share first-run, Settings and permission styles, and remove Tcl/Tk from the package after validating the CLI fallback, offline imports and packaged setup.
+- [x] Show tool requests, approvals, blocks, cancellations and completions. Keep arguments and results out of activity logs and explain why Stop cannot undo completed actions.
+- [x] Add Windows CI for offline Chat, Settings, layout, profile compatibility and packaging. Keep live provider checks opt-in.
+
+Release verification remains separate from implementation. See [Testing](TESTING.md) for local evidence.
+
+- [ ] Verify tray recovery after a real Explorer restart on a disposable desktop. The native notification simulation and restore and exit callbacks passed.
+- [ ] Confirm the first hosted Windows workflow run after pushing. The local equivalents passed.
 
 ### v0.9 · Voice and everyday tasks
 

@@ -1,5 +1,11 @@
 # GD Assistant — Development Handover (Qt desktop on `main`)
 
+## January 2, 2027 · v0.8 preview
+
+The active worktree is on main. The app version remains v0.7.2-BETA pending a release decision. Chat now has keyboard-accessible conversation actions, localized tool decisions, a Qt tray and shared dialog styles. The Windows package no longer includes Tcl/Tk. Keep the pure Python theme and Markdown helpers in ui_tk. Code Mode remains paused.
+
+All seven desktop suites and both candidate package checks passed locally. See [Testing](TESTING.md) for commands and the remaining shell restart and hosted workflow checks. The candidate is under `build/v08-candidate`. The previous release executable in `dist` is unchanged.
+
 ## January 1, 2027
 
 Qt is the default Windows desktop on `main`. The merge keeps the v0.7.1-BETA application unchanged, including the paused Code Mode GUI and CLI. Older notes below describe historical builds.

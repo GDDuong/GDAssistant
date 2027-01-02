@@ -1,5 +1,10 @@
 # GD Assistant — Known Issues & Technical Debt (Qt desktop on `main`)
 
+## v0.8 preview · January 2, 2027
+
+- The localized Qt tray passed restore and exit checks and a simulated Windows TaskbarCreated notification. Recheck icon registration after a real Explorer restart on a disposable desktop.
+- Clean-profile setup and archive checks passed without Tcl/Tk. The older packaging incident below applies to earlier builds. The hosted Windows CI run still needs verification after push.
+
 ## P0 findings on 2026-12-26
 
 - **[fixed in follow-up]** A simulated Gemini 400 was sent again through non-streaming fallback. SDK API errors now propagate immediately. The live fixture passed twice without a signature error. Fallback before any returned parts remains covered offline.
