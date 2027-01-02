@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Removed obsolete PyInstaller specs and installer scripts for older releases.
+
 - Add offline Help with guides, FAQ, tool descriptions and the MIT license.
 
 - Start a temporary chat from File without saving conversation history, using local tools or accessing persistent memory.

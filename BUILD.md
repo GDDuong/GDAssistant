@@ -40,8 +40,8 @@ Requires a Gemini API key (env `GEMINI_API_KEY` or the wizard-written `api.json`
 
 ## 4. PyInstaller — active specification
 
-- **Active spec for the current version:** `GD_Assistant-v0.7.2-BETA.spec` (matches `APP_VERSION = "v0.7.2-BETA"` in `main.py:61`).
-- Older specs remain in the repo for past releases: `GD_Assistant-v0.5-BETA.spec`, `-v0.5.1-BETA`, `-v0.5.2-BETA`, `-v0.5.3-BETA`.
+- **Active spec for the current version:** `GD_Assistant-v0.7.2-BETA.spec` (matches `APP_VERSION = "v0.7.2-BETA"` in `main.py`).
+- Retrieve older specs and installer scripts from the corresponding release in Git history.
 
 The active spec:
 - `collect_all` for `faster_whisper`, `sounddevice`, `edge_tts`, `ctranslate2`, `onnxruntime`.
