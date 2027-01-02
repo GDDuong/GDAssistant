@@ -81,6 +81,30 @@ def test_environment_key_wins():
     del os.environ["GEMINI_API_KEY"]
 
 
+def test_older_profile_and_archived_search():
+    from gd_core.conversations import ConversationStore
+    fresh()
+    legacy = {"language": "vi", "theme": "dark", "voice_device": 3, "extension": {"keep": True}}
+    main.CONFIG_PATH.write_text(json.dumps(legacy), encoding="utf-8")
+    main.save_app_config({"startup_view": "last_opened"})
+    cfg = main.load_app_config()
+    assert all(cfg[key] == value for key, value in legacy.items())
+    assert cfg["show_context_meter"] and cfg["thinking_effort"] == "default"
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "older.json"
+        chat = {"type": "chat", "id": "older", "title": "Đồ án",
+                "messages": [{"role": "user", "content": "Lịch trình"}], "skills": ["notes"]}
+        path.write_text(json.dumps(chat), encoding="utf-8")
+        store = ConversationStore(Path(folder))
+        row, = store.chat_rows()
+        assert not row["pinned"] and "đồ án" in row["search"] and "lịch trình" in row["search"]
+        assert json.loads(path.read_text(encoding="utf-8")) == chat
+        store.set_status("older", "archived")
+        assert not store.chat_rows()
+        assert store.chat_rows(True)[0]["id"] == "older"
+        assert store.load_conversation("older")["skills"] == ["notes"]
+
+
 def test_cli_setup_without_qt_or_tk():
     from unittest.mock import patch
     fresh()
