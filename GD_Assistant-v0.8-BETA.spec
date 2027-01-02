@@ -37,7 +37,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='GD_Assistant-v0.7.2-BETA',
+    name='GD_Assistant-v0.8-BETA',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

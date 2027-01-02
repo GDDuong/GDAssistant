@@ -30,7 +30,7 @@ jobs:
       - name: Run isolated offline desktop tests
         run: python -B run_desktop_checks.py
       - name: Build Windows package
-        run: python -B -m PyInstaller --noconfirm GD_Assistant-v0.7.2-BETA.spec
+        run: python -B -m PyInstaller --noconfirm GD_Assistant-v0.8-BETA.spec
       - name: Verify package contents
         run: python -B test_packaging.py
       - name: Check packaged first run in a disposable profile

@@ -4,54 +4,6 @@ All notable changes to GD Assistant are documented here.
 
 ## Unreleased
 
-### v0.8 preview
-
-- Added Windows CI for offline Chat, Settings, layout, profile compatibility, package inspection and first-run setup. Live provider tests stay opt-in.
-
-- Removed Tcl/Tk from the Windows package and added checks for the Qt tray, SVG icons, first-run wizard and license.
-
-- Declared the web search, HTML parsing, HTTP and clipboard dependencies used at startup so clean Windows installs include them.
-
-- Unified first-run, Settings and Chat permission dialog styles and added keyboard focus indicators.
-
-- Replaced the secondary Tk setup wizard with a masked terminal fallback that preserves the existing profile when Qt is unavailable.
-
-- Moved the tray to Qt with localized open and exit actions and click-to-restore.
-
-- Show tool requests, approvals, blocks and outcomes without logging arguments or results. Stop does not undo completed actions.
-
-- Added a conversation actions menu, keyboard focus indicators, Ctrl+N for a new chat and Ctrl+L for the composer.
-
-- Expanded English and Vietnamese Guides with seven sections covering shortcuts, search, message actions, context, safe retries and temporary chats.
-
-- Replaced Chat copy, copy code, edit and resend, and regenerate labels with vector icons and localized tooltips.
-
-- Removed obsolete PyInstaller specs and installer scripts for older releases.
-
-- Add offline Help with guides, FAQ, tool descriptions and the MIT license.
-
-- Start a temporary chat from File without saving conversation history, using local tools or accessing persistent memory.
-
-- Show actionable API errors and offer Retry on failed replies.
-
-- Regenerate a reply in a separate chat with confirmation before repeating tool actions.
-
-- Edit and resend a prompt in a new chat with the preceding conversation intact. Files are not reattached automatically.
-
-- Copy a full response or pick a fenced code block to copy without Markdown fences.
-
-- Added the [MIT License](LICENSE) for GD Assistant.
-
-- Press Escape to stop the current reply without discarding your draft.
-
-- Pin and unpin chats from the sidebar menu. Pinned chats stay above other matches.
-
-- **Search conversations** by title or saved message in the Chat sidebar. Ctrl+K opens search even when the sidebar is collapsed. Enter opens the selected match and Esc clears the query. Enable Show archived to include archived chats.
-- **Startup** defaults to New Chat without saving an empty conversation. Under Settings → Technical, choose Last Opened to restore the selected Chat or Code conversation, or New Chat (Code Mode · WIP) to start a fresh Code conversation. Missing or archived history falls back to Home. Explicit Code launch flags still take priority.
-- **Activity** shows when Chat is waiting for Gemini, calling a tool, sending results or writing a response. Open Tool calls for the latest request’s tool names, outcomes and elapsed times. These details stay in memory during the session and exclude arguments and returned content.
-- **Performance** reuses unchanged history entries and avoids rebuilding an unchanged sidebar. Starting Chat no longer loads the latest transcript by default or creates a second blank session. Chat skips an unnecessary Skills scan when no Skills are active.
-- **Layout** keeps tool details above the composer and lets progress text wrap in narrow windows. Search, startup choices and activity labels support English and Vietnamese.
-
 <!-- Release checklist for every version
 Compare the full diff with the previous release on the same channel and review the QA results.
 Document every feature addition, behavior change and bug fix, including performance,
@@ -59,6 +11,43 @@ compatibility, permissions and setup changes. Group related items without omitti
 Describe the affected step and scope of measurements. Keep GitHub release notes identical
 to the version section below. Verify the comparison link and published assets.
 -->
+
+---
+
+## v0.8-BETA
+
+### Highlights
+
+- Search conversation titles and messages with Ctrl+K. Include archived chats with Show archived, press Enter to open a result or Escape to clear the search. Pin conversations from the ⋯ menu or Shift+F10 to keep them above other matches.
+- Start on New Chat by default. Settings → Technical → On startup also offers Last Opened and New Chat (Code Mode · WIP). Last Opened restores the selected saved Chat or Code conversation.
+- Edit and resend a prompt or regenerate a reply in a new branch without overwriting the saved conversation. Reattach images and binary files in a new message. Regeneration and retries ask before repeating actions.
+- Copy a full response or a single code block using vector icons. Choose from a menu when a reply contains several blocks. Localized tooltips, accessible names and a confirmation check mark make each action easier to identify.
+- File → Temporary Chat keeps messages out of local history and disables local tools and persistent memory. Opening another chat or resending discards the temporary conversation. Messages still go to Gemini.
+- Follow requests from waiting for Gemini through tool use, sending results and writing a reply. Tool calls shows names, approvals, blocks, cancellations, failures, completions and elapsed times for the latest turn in each chat.
+- Press Escape to stop the current reply without losing your draft. Stop cannot undo completed tool actions.
+- Open Help for seven offline guides, FAQs, tool descriptions and the MIT license. The interface supports English and Vietnamese.
+
+### Bug fixes
+
+- Gemini errors now explain problems with access, quota, models, attachments, connectivity and service availability. Failed replies offer Retry without exposing raw provider errors.
+- Search respects the archive filter and leaves the open conversation unchanged until you activate a result. Missing or archived startup selections fall back to Home. Empty chats are no longer saved on startup.
+- Removed raw tool arguments, returned content and exception details from Chat tool diagnostics. A completed action stays marked completed if Stop arrives as it finishes.
+- Progress text wraps in narrow windows and tool details stay above the composer. Chat shortcuts stay scoped to Chat. Tab moves out of the personality fields in setup and Settings.
+- Added missing web search, HTML parsing, HTTP and clipboard dependencies for clean Windows installs.
+
+### Changes
+
+- Startup skips loading the previous transcript by default and avoids a duplicate empty session. Chat reuses unchanged history entries, skips redundant sidebar rebuilds and avoids a Skills scan when no Skills are active.
+- Ctrl+N starts a new chat and Ctrl+L focuses the composer. Setup, Settings and Chat permission dialogs share styles and clearer keyboard focus indicators.
+- The localized Qt system tray replaces pystray. Click to restore the app or use the menu to exit. The Windows executable no longer bundles Tcl/Tk. A masked terminal setup fallback preserves existing settings when Qt is unavailable.
+- Tool activity stays in memory for the session. Explicit Code launch flags still take priority over startup preferences.
+- Added the MIT license, removed obsolete build specs and installer scripts, and added Windows CI for offline Chat, Settings, layout, older profiles, archive contents and packaged first run. Live Gemini checks remain opt-in.
+
+### Code Mode (WIP)
+
+Development remains paused. The desktop and CLI warnings remain in place. Use a disposable project copy.
+
+**Full Changelog**: https://github.com/GDDuong/GDAssistant/compare/v0.7.2-BETA...v0.8-BETA
 
 ---
 

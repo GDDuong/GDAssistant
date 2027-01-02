@@ -40,20 +40,20 @@ Requires a Gemini API key (env `GEMINI_API_KEY` or the wizard-written `api.json`
 
 ## 4. PyInstaller — active specification
 
-- **Active spec for the current version:** `GD_Assistant-v0.7.2-BETA.spec` (matches `APP_VERSION = "v0.7.2-BETA"` in `main.py`).
+- **Active spec for the current version:** `GD_Assistant-v0.8-BETA.spec` (matches `APP_VERSION = "v0.8-BETA"` in `main.py`).
 - Retrieve older specs and installer scripts from the corresponding release in Git history.
 
 The active spec:
 - `collect_all` for `faster_whisper`, `sounddevice`, `edge_tts`, `ctranslate2`, `onnxruntime`.
 - `hiddenimports = ['pyttsx3.drivers', 'pyttsx3.drivers.sapi5']`.
 - Excludes Tcl/Tk, pystray, lxml, hf_xet and PIL._avif.
-- One-file windowed build (`console=False`, `upx=True`), output `dist/GD_Assistant-v0.7.2-BETA.exe`.
+- One-file windowed build (`console=False`, `upx=True`), output `dist/GD_Assistant-v0.8-BETA.exe`.
 
 Build command (release flow):
 
 ```powershell
 $env:PYTHONIOENCODING = 'utf-8'
-python -B -m PyInstaller --clean --noconfirm GD_Assistant-v0.7.2-BETA.spec
+python -B -m PyInstaller --clean --noconfirm GD_Assistant-v0.8-BETA.spec
 python -B test_packaging.py
 ```
 

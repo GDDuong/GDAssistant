@@ -61,7 +61,7 @@ from gd_core.local_tools import (
 )
 
 APP_NAME = "GD Assistant"
-APP_VERSION = "v0.7.2-BETA"
+APP_VERSION = "v0.8-BETA"
 _active_root = None
 _ui_mode = "chat"
 _mutex_handle = None

@@ -1,12 +1,12 @@
 # GD Assistant — Testing (Qt desktop on `main`)
 
-## v0.8 preview · offline Windows verification
+## v0.8-BETA · offline Windows verification
 
 Run these from the repository root after installing the dependencies in BUILD.md. Close GD Assistant before the final command because the Windows instance lock applies to temporary profiles too.
 
 ```powershell
 python -B run_desktop_checks.py
-python -B -m PyInstaller --noconfirm GD_Assistant-v0.7.2-BETA.spec
+python -B -m PyInstaller --noconfirm GD_Assistant-v0.8-BETA.spec
 python -B test_packaging.py
 python -B test_packaged_setup.py
 ```

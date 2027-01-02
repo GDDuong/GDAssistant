@@ -2,7 +2,7 @@
 
 GD Assistant is a Windows desktop assistant for text and voice conversations with Gemini. Ask about a file, get help with what’s on screen or run a supported desktop action.
 
-**[Download v0.7.2-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.7.2-BETA/GD_Assistant-v0.7.2-BETA.exe)** · [Release notes](CHANGELOG.md) · [Source on main](https://github.com/GDDuong/GDAssistant/tree/main)
+**[Download v0.8-BETA for Windows](https://github.com/GDDuong/GDAssistant/releases/download/v0.8-BETA/GD_Assistant-v0.8-BETA.exe)** · [Release notes](CHANGELOG.md) · [Source on main](https://github.com/GDDuong/GDAssistant/tree/main)
 
 ## Get started
 
@@ -10,7 +10,21 @@ GD Assistant is a Windows desktop assistant for text and voice conversations wit
 2. Enter your Gemini API key in setup, choose a model and configure your preferred shortcuts. Voice input downloads the Whisper model on first use.
 3. Press **Ctrl+Alt+G** by default to bring up Chat. Try “What time is it?” for a local answer or attach a document and ask for a summary.
 
-## What’s new in the Qt beta
+## What’s new in v0.8-BETA
+
+- **Find and organize chats.** Press **Ctrl+K** to search titles and messages. Turn on **Show archived** to include archived chats. Press Enter to open a result. Use **⋯** or **Shift+F10** in the list to pin, rename or archive a conversation.
+- **Choose where to start.** Chat opens on a blank Home screen by default. Under **Settings → Technical → On startup**, choose **New Chat**, **Last Opened** or **New Chat (Code Mode · WIP)**. Missing and archived conversations fall back to Home.
+- **Revise a conversation.** The pencil edits and resends a prompt. Circular arrows regenerate an answer. Both create a separate branch for saved chats. Reattach images and binary files in a new message. Check previous tool actions before confirming a repeat.
+- **Copy answers and code.** Use the overlapping pages for a response or the code brackets for an individual code block. Hover over each icon for its name. A check mark confirms the copy.
+- **Follow the work.** Open **Tool calls** to review requests, decisions, outcomes and elapsed times for the latest turn. **Escape** stops a reply without clearing your draft. It cannot undo completed actions. On failure, check the guidance before choosing **Retry**.
+- **Start a temporary chat.** Choose **File → Temporary Chat** to avoid saving local history. Tools and persistent memory are disabled. Switching conversations or resending discards the temporary conversation. Gemini still receives your messages.
+- **Learn the controls.** Open **Help** for seven offline guides, FAQs, tool descriptions and the MIT license in the English or Vietnamese interface. Press **Ctrl+N** to start a chat and **Ctrl+L** to return to the composer.
+
+### Desktop and performance changes
+
+The Qt tray menu can restore the app or exit in either language. Setup, Settings and permission prompts share a visual style with clearer keyboard focus. The portable build no longer bundles Tcl/Tk. The sidebar reuses unchanged history entries, and new chats avoid loading the previous transcript. Windows CI checks the desktop, older profiles and packaged setup without a live Gemini key.
+
+## More Chat features
 
 - **Local greetings** vary with your clock, weekday, date and selected holidays. The app remembers the last 80 greetings per language across restarts and avoids repeating them. They use no Gemini tokens.
 - **Parallel chats** let you draft the next message while a reply streams, or switch to another chat and send a separate request. Stop affects only the selected chat.
@@ -188,18 +202,18 @@ Install PyInstaller, then build the windowed one-file release:
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean GD_Assistant-v0.7.2-BETA.spec
+python -m PyInstaller --noconfirm --clean GD_Assistant-v0.8-BETA.spec
 ```
 
 The finished build is created at:
 
 ```text
-dist\GD_Assistant-v0.7.2-BETA.exe
+dist\GD_Assistant-v0.8-BETA.exe
 ```
 
 ## Development
 
-Qt (PySide6) is the default desktop on `main`. The v0.8 preview uses Qt for setup, permissions, Settings and the system tray. Terminal setup has a console fallback if Qt is unavailable. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
+Qt (PySide6) is the default desktop on `main`. v0.8-BETA uses Qt for setup, permissions, Settings and the system tray. Terminal setup has a console fallback if Qt is unavailable. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
 
 ## License
 
