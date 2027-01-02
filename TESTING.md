@@ -1,6 +1,23 @@
 # GD Assistant — Testing (Qt desktop on `main`)
 
-## Packaging verification — 2026-12-26
+## v0.8 preview · offline Windows verification
+
+Run these from the repository root after installing the dependencies in BUILD.md. Close GD Assistant before the final command because the Windows instance lock applies to temporary profiles too.
+
+```powershell
+python -B run_desktop_checks.py
+python -B -m PyInstaller --noconfirm GD_Assistant-v0.7.2-BETA.spec
+python -B test_packaging.py
+python -B test_packaged_setup.py
+```
+
+The GitHub Actions workflow uses the same steps on Windows after dependency installation. It runs on main pushes, pull requests and manual dispatch. The runner starts each script in a fresh process without provider keys or Tk imports. It excludes the opt-in Gemini live fixture and the source-only legacy Tk tests.
+
+January 2 local run on Windows 11 passed all seven scripts. Configuration and profile compatibility passed 7 checks, meters 4, Chat reliability 45, tools 15, Skills 8 and Qt Chat UI 24. The Qt smoke suite also passed, including three Settings themes, setup, layout and existing startup checks. Both package checks passed against a separate candidate built with `--distpath build/v08-candidate --workpath build/v08-work`. The setup test cancels at the language page. It does not exercise live replies or model downloads.
+
+For tray verification, hide Chat, restore it by clicking the icon and by using the localized menu, and exit from the tray. On a disposable Windows desktop, restart Explorer with Chat hidden and verify the icon returns once and restores Chat. The local native test sent TaskbarCreated only to the test process’s Qt tray window. A full shell restart remains manual.
+
+## Historical packaging verification — 2026-12-26
 
 Windows 11, Python 3.14.7, PyInstaller 6.22.3. The previous v0.5.1.3 executable failed the new archive check for missing tkinter, ttk and messagebox. The following commands passed on the rebuilt file. Copy the verified candidate to dist before the final check.
 

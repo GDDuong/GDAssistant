@@ -1,0 +1,37 @@
+name: Windows desktop checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      GEMINI_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+      - name: Install build and runtime dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Run isolated offline desktop tests
+        run: python -B run_desktop_checks.py
+      - name: Build Windows package
+        run: python -B -m PyInstaller --noconfirm GD_Assistant-v0.7.2-BETA.spec
+      - name: Verify package contents
+        run: python -B test_packaging.py
+      - name: Check packaged first run in a disposable profile
+        run: python -B test_packaged_setup.py

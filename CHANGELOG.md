@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Added Windows CI for offline Chat, Settings, layout, profile compatibility, package inspection and first-run setup. Live provider tests stay opt-in.
+
 - Removed Tcl/Tk from the Windows package and added checks for the Qt tray, SVG icons, first-run wizard and license.
 
 - Declared the web search, HTML parsing, HTTP and clipboard dependencies used at startup so clean Windows installs include them.
