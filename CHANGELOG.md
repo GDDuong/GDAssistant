@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Declared the web search, HTML parsing, HTTP and clipboard dependencies used at startup so clean Windows installs include them.
+
 - Unified first-run, Settings and Chat permission dialog styles and added keyboard focus indicators.
 
 - Replaced the secondary Tk setup wizard with a masked terminal fallback that preserves the existing profile when Qt is unavailable.
