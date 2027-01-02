@@ -222,6 +222,18 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_regenerate_in_new_branch(self):
+        self.submit("again")
+        source = self.window.sidebar._current
+        self.event("resend", (source, 0, None))
+        work = self.thread.call_args.kwargs
+        work["target"](*work["args"])
+        branch = self.window.sidebar._current
+        self.assertNotEqual(source, branch)
+        for key in (source, branch):
+            messages = self.store.load_conversation(key)["messages"]
+            self.assertEqual([m["content"] for m in messages], ["again", "first answer"])
+
     def test_edit_branches_without_losing_history_or_draft(self):
         self.submit("keep")
         self.submit("replace")

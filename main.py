@@ -1914,7 +1914,10 @@ def launch_chat_ui(
         if not 0 <= prompt_index < len(prompts):
             return
         pos = prompts[prompt_index]
-        text = edited.strip()
+        text = messages[pos]["content"] if edited is None else edited.strip()
+        if "Attached files sent separately as attachments:" in text:
+            service.notice(get_text("edit", lang), get_text("reattach", lang), "warning")
+            return
         if not text or text.lower() in {"/quit", "/exit"}:
             return
         if pending_files:

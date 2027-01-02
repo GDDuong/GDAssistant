@@ -3,7 +3,7 @@ import re
 
 from PySide6.QtCore import QPoint, QTimer, Qt
 from PySide6.QtGui import QTextBlockFormat, QTextCursor
-from PySide6.QtWidgets import QApplication, QInputDialog, QHBoxLayout, QMenu, QPushButton, QWidget
+from PySide6.QtWidgets import QMessageBox, QApplication, QInputDialog, QHBoxLayout, QMenu, QPushButton, QWidget
 
 from gd_core.translations import get_text
 
@@ -64,6 +64,14 @@ class MessageActions:
         if ok and edited.strip():
             self.chat.event.emit("resend", (source, index, edited.strip()))
 
+    def replay(self, index):
+        source = self.chat.sidebar._current
+        if QMessageBox.question(
+            self.chat, get_text("regenerate", self.chat._lang), get_text("repeat_note", self.chat._lang),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) == QMessageBox.Yes:
+            self.chat.event.emit("resend", (source, index, None))
+
     def position(self):
         viewport = self.view.viewport()
         for block, row, right in self.rows:
@@ -122,6 +130,10 @@ class MessageActions:
             blocks = list(code_blocks(text))
             if blocks:
                 button("copy_code", choose_code)
+            if index >= 0:
+                replay = button("regenerate", lambda _: self.replay(index))
+                replay.setProperty("resend", True)
+                replay.setEnabled(self.enabled)
         row.adjustSize()
         block = self.view.document().lastBlock().previous()
         fmt = QTextBlockFormat()
