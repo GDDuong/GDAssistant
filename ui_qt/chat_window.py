@@ -1486,6 +1486,8 @@ class ChatWindow(QWidget):
         self._link_color = QColor(palette["muted"])
         self._mention_color = QColor(palette.get("mention", palette["accent"]))
         self.setStyleSheet(chat_stylesheet(palette))
+        if hasattr(self, "actions_bar"):
+            self.actions_bar.refresh_icons()
         self._skill_completer.popup().setStyleSheet(chat_stylesheet(palette))
         if isinstance(self.model_combo, ChatModelCombo):
             self.model_combo.setStyleSheet(

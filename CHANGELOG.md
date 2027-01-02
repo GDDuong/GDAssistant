@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Replaced Chat copy, copy code, edit and resend, and regenerate labels with vector icons and localized tooltips.
+
 - Removed obsolete PyInstaller specs and installer scripts for older releases.
 
 - Add offline Help with guides, FAQ, tool descriptions and the MIT license.

@@ -1,11 +1,34 @@
 """Chat transcript buttons anchored to the spacer after each message."""
 import re
+from functools import lru_cache
 
-from PySide6.QtCore import QPoint, QTimer, Qt
-from PySide6.QtGui import QTextBlockFormat, QTextCursor
+from PySide6.QtCore import QPoint, QSize, QTimer, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap, QTextBlockFormat, QTextCursor
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QMessageBox, QApplication, QInputDialog, QHBoxLayout, QMenu, QPushButton, QWidget
 
 from gd_core.translations import get_text
+
+
+_PATHS = {
+    "copy_reply": "M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2Z M15 5V4q0-1-1-1H5Q3 3 3 5v9q0 1 1 1h1",
+    "copy_code": "M7 7l-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16",
+    "edit": "M4 15L16 3q1-1 2 0l3 3q1 1 0 2L9 20l-6 1Z M14 5l5 5",
+    "regenerate": "M4 10a8 8 0 0 1 14-3l2 3 M20 5v5h-5 M20 14A8 8 0 0 1 6 17l-2-3 M4 19v-5h5",
+    "copied": "M4 12l5 5L20 6",
+}
+
+
+@lru_cache(maxsize=32)
+def action_icon(key, color):
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+           f'<path d="{_PATHS[key]}" fill="none" stroke="{color}" stroke-width="1.9" '
+           'stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(Qt.transparent)
+    with QPainter(pixmap) as painter:
+        QSvgRenderer(svg.encode()).render(painter)
+    return QIcon(pixmap)
 
 
 def code_blocks(text):
@@ -48,6 +71,17 @@ class MessageActions:
             row.deleteLater()
         self.rows.clear()
         self.prompt = -1
+
+    def set_icon(self, btn, key):
+        btn.setProperty("actionKey", key)
+        btn.setIcon(action_icon(key, self.chat._palette["foreground"]))
+        btn.setToolTip(get_text(key, self.chat._lang))
+
+    def refresh_icons(self):
+        for _, row, _ in self.rows:
+            for btn in row.findChildren(QPushButton):
+                if key := btn.property("actionKey"):
+                    self.set_icon(btn, key)
 
     def set_enabled(self, enabled):
         self.enabled = enabled
@@ -95,7 +129,15 @@ class MessageActions:
         layout.setSpacing(4)
 
         def button(key, callback):
-            btn = QPushButton(get_text(key, self.chat._lang))
+            label = get_text(key, self.chat._lang)
+            btn = QPushButton()
+            btn.setAccessibleName(label)
+            if key in _PATHS:
+                btn.setFixedSize(30, 30)
+                btn.setIconSize(QSize(18, 18))
+                self.set_icon(btn, key)
+            else:
+                btn.setText(label)
             btn.setObjectName("messageAction")
             btn.setCursor(Qt.PointingHandCursor)
             btn.clicked.connect(lambda: callback(btn))
@@ -104,10 +146,10 @@ class MessageActions:
 
         def copy(btn, value):
             QApplication.clipboard().setText(value)
-            if not btn.property("original"):
-                btn.setProperty("original", btn.text())
-            btn.setText(get_text("copied", self.chat._lang))
-            QTimer.singleShot(1100, btn, lambda: btn.setText(btn.property("original")))
+            if btn.property("actionKey") != "copied":
+                original = btn.property("actionKey")
+                self.set_icon(btn, "copied")
+                QTimer.singleShot(1100, btn, lambda: self.set_icon(btn, original))
 
         def choose_code(btn):
             if len(blocks) == 1:

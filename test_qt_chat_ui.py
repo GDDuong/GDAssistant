@@ -132,6 +132,20 @@ class ChatUiTests(unittest.TestCase):
         self.assertIn("MIT License", tabs.widget(3).toPlainText())
         w.help_window.close()
 
+    def test_vector_message_controls(self):
+        for lang, theme in (("vi", "light"), ("en", "dark")):
+            w = self.chat(lang, theme)
+            w.apply_op("append", dict(speaker="You", text="example"))
+            w.apply_op("append", dict(speaker="GD", text="~~~py\n1\n~~~", markdown=True))
+            buttons = [b for _, row, _ in w.actions_bar.rows for b in row.findChildren(QPushButton)]
+            keys = ["edit", "copy_reply", "copy_code", "regenerate"]
+            self.assertEqual([b.property("actionKey") for b in buttons], keys)
+            for b, key in zip(buttons, keys):
+                self.assertFalse(b.text())
+                self.assertFalse(b.icon().isNull())
+                self.assertEqual(b.toolTip(), main.get_text(key, lang))
+                self.assertEqual(b.accessibleName(), b.toolTip())
+
     def test_copy_buttons_and_blocks(self):
         from ui_qt.message_actions import code_blocks
         w = self.chat()
