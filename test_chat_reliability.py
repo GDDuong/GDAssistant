@@ -375,6 +375,21 @@ class ChatWindowTests(unittest.TestCase):
         self.assertIn("Failed", self.window.tool_calls.toolTip())
         self.assertNotIn("secret", self.window.tool_calls.toolTip())
 
+    def test_tool_decisions_and_redaction(self):
+        self.enterContext(patch.object(main, "_qt_service", self.ui))
+        for allowed, expected in ((True, "Approved → Completed"), (False, "Blocked")):
+            self.stream.side_effect = [[response(tool("close_app", app_name="private-sentinel"))],
+                                       [response(types.Part(text="done"))]]
+            self.ui.request_chat_permission.return_value = allowed
+            with patch.object(main, "close_app", return_value={"status": "SUCCESS", "message": "private-result"}) as close, patch.object(main, "log_debug") as log:
+                self.submit("close")
+                self.assertEqual(close.called, allowed)
+                self.assertNotIn("private-", str(log.call_args_list))
+            details = self.window.tool_calls.toolTip()
+            self.assertIn("Requested", details)
+            self.assertIn(expected, details)
+            self.assertNotIn("private-", details)
+
     def test_tool_activity_safe_and_per_conversation(self):
         self.assertEqual(set(main.TOOL_REGISTRY), set(main.CHAT_ACTIONS))
         self.stream.side_effect = [

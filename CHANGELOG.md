@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Show tool requests, approvals, blocks and outcomes without logging arguments or results. Stop does not undo completed actions.
+
 - Added a conversation actions menu, keyboard focus indicators, Ctrl+N for a new chat and Ctrl+L for the composer.
 
 - Expanded English and Vietnamese Guides with seven sections covering shortcuts, search, message actions, context, safe retries and temporary chats.

@@ -383,7 +383,7 @@ TOOL_DECLARATIONS: list[dict[str, Any]] = [
     },
 ]
 
-def _confirm_chat_action(prompt: str, stop_event: threading.Event | None) -> bool:
+def _confirm_chat_action(prompt: str, stop_event: threading.Event | None, decision=None) -> bool:
     # The user can press Stop while the confirmation dialog is open.
     if stop_event and stop_event.is_set():
         return False
@@ -391,23 +391,27 @@ def _confirm_chat_action(prompt: str, stop_event: threading.Event | None) -> boo
         allowed = _qt_service is not None and _qt_service.request_chat_permission(prompt, stop_event)
     else:
         allowed = confirm_action(prompt)
-    return allowed and not (stop_event and stop_event.is_set())
+    if stop_event and stop_event.is_set():
+        return False
+    if decision:
+        decision(allowed)
+    return allowed
 
 
-def _press_chat_key(args: dict[str, Any], stop_event: threading.Event | None = None) -> dict[str, str]:
+def _press_chat_key(args: dict[str, Any], stop_event: threading.Event | None = None, decision=None) -> dict[str, str]:
     key = str(args.get("key", ""))
     normalized = "".join(key.lower().split())
     if normalized not in BLOCKED_HOTKEYS and any(combo in normalized for combo in ("alt+f4", "ctrl+w")):
-        if not _confirm_chat_action(f"Execute shortcut '{key}'?", stop_event):
+        if not _confirm_chat_action(f"Execute shortcut '{key}'?", stop_event, decision):
             return {"status": "FAILURE", "message": "User blocked key action via security modal."}
     return press_key(key)
 
 
 TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
     "open_app": lambda args: open_app(args.get("app_name")),
-    "close_app": lambda args, stop_event=None: (
+    "close_app": lambda args, stop_event=None, decision=None: (
         close_app(args.get("app_name"))
-        if _confirm_chat_action(f"Close application '{args.get('app_name')}'?", stop_event)
+        if _confirm_chat_action(f"Close application '{args.get('app_name')}'?", stop_event, decision)
         else {"status": "FAILURE", "message": "User blocked this action via security modal."}
     ),
     "get_system_stats": lambda _args: get_system_stats(),
@@ -432,9 +436,9 @@ TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
     "cancel_timer": lambda args: cancel_timer(str(args.get("label", ""))),
     "list_windows": lambda _args: list_windows(),
     "focus_window": lambda args: focus_window(str(args.get("title_match", ""))),
-    "minimize_all": lambda _args, stop_event=None: (
+    "minimize_all": lambda _args, stop_event=None, decision=None: (
         minimize_all()
-        if _confirm_chat_action("Minimize all open windows?", stop_event)
+        if _confirm_chat_action("Minimize all open windows?", stop_event, decision)
         else {"status": "FAILURE", "message": "User blocked this action via security modal."}
     ),
     "write_local_file": lambda args: write_local_file(
@@ -442,11 +446,11 @@ TOOL_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {
         str(args.get("content", "")),
         bool(args.get("append", False)),
     ),
-    "read_local_file": lambda args: read_local_file(str(args.get("file_path", "")), debug=DEBUG_CONSOLE),
+    "read_local_file": lambda args: read_local_file(str(args.get("file_path", ""))),
     "search_web": lambda args: search_and_read_webpage(str(args.get("query", ""))),
     "get_clipboard": lambda _args: get_clipboard(),
-    "set_clipboard": lambda args: set_clipboard(str(args.get("text", "")), debug=DEBUG_CONSOLE),
-    "media_control": lambda args: media_control(str(args.get("action", "")), debug=DEBUG_CONSOLE),
+    "set_clipboard": lambda args: set_clipboard(str(args.get("text", ""))),
+    "media_control": lambda args: media_control(str(args.get("action", ""))),
     "get_battery_status": lambda _args: get_battery_status(),
     "get_active_window": lambda _args: get_active_window(),
 }
@@ -991,8 +995,7 @@ def load_client(api_key: str) -> Any:
         raise RuntimeError("Missing dependency. Run: python -m pip install -r requirements.txt") from error
     return genai.Client(api_key=api_key)
 
-def execute_tool_call(name: str, arguments: dict[str, Any], stop_event: threading.Event | None = None) -> dict[str, Any]:
-    log_debug(f"[TOOL REQUEST] Executing tool '{name}' with arguments: {arguments}")
+def execute_tool_call(name: str, arguments: dict[str, Any], stop_event: threading.Event | None = None, decision=None) -> dict[str, Any]:
     handler = TOOL_REGISTRY.get(name)
     if handler is None:
         result = {"status": "FAILURE", "message": f"Tool '{name}' is not approved."}
@@ -1001,16 +1004,13 @@ def execute_tool_call(name: str, arguments: dict[str, Any], stop_event: threadin
             if stop_event is not None and stop_event.is_set():
                 return {"status": "FAILURE", "message": "Request stopped."}
             if name in {"close_app", "press_key", "minimize_all"}:
-                result = handler(arguments, stop_event=stop_event)
+                result = handler(arguments, stop_event=stop_event, decision=decision)
             else:
                 result = handler(arguments)
         except Exception as error:
-            log_debug(f"[TOOL ERROR] Exception during '{name}': {type(error).__name__}: {error}")
+            log_debug(f"[TOOL ERROR] Exception during '{name}': {type(error).__name__}")
             result = {"status": "FAILURE", "message": f"'{name}' failed unexpectedly."}
 
-    status = result.get("status", "UNKNOWN")
-    details = result.get("message") or result.get("data") or "No details."
-    log_debug(f"[TOOL RESULT] Status: {status} | Details: {details}")
     return result
 
 def _response_parts(item: Any) -> list[Any]:
@@ -1033,12 +1033,26 @@ def _run_chat_tool(name, arguments, stop_event, on_activity):
     if on_activity:
         on_activity("running_tool", label)
     started = time.perf_counter()
-    result = execute_tool_call(name, arguments, stop_event)
+    blocked = label == "unknown" or (
+        name == "press_key" and "".join(str(arguments.get("key", "")).lower().split()) in BLOCKED_HOTKEYS
+    )
+
+    def decision(allowed):
+        nonlocal blocked
+        blocked = not allowed
+        if allowed and on_activity:
+            on_activity("tool_approved", label)
+
+    result = execute_tool_call(name, arguments, stop_event, decision=decision)
     elapsed = time.perf_counter() - started
     log_debug(f"[TIMING] Tool {label}: {elapsed:.3f}s")
     if on_activity:
         outcome = "tool_success" if result.get("status") == "SUCCESS" else "tool_failed"
-        on_activity("tool_stopped" if stop_event and stop_event.is_set() else outcome, label, elapsed)
+        if blocked:
+            outcome = "tool_blocked"
+        elif stop_event and stop_event.is_set() and outcome != "tool_success":
+            outcome = "tool_stopped"
+        on_activity(outcome, label, elapsed)
     return result
 
 
@@ -1105,7 +1119,7 @@ def send_message_with_tools(
             if stopped():
                 return parts, True
             if parts:
-                log_debug(f"[GEMINI API] Stream interrupted mid-response: {type(error).__name__}: {error}")
+                log_debug(f"[GEMINI API] Stream interrupted mid-response: {type(error).__name__}")
                 raise ChatStreamInterrupted("Reply interrupted before completion.") from error
             log_debug(f"[GEMINI API] Streaming unavailable ({type(error).__name__}); using standard request.")
             if on_activity:
@@ -1626,9 +1640,11 @@ def launch_chat_ui(
         if key == "running_tool":
             if tool in CHAT_ACTIONS:
                 text = CHAT_ACTIONS[tool][lang == "vi"] + "…"
-            lines.append(f"{tool}  ·  {text}")
+            lines.append(f'{tool}  ·  {get_text("tool_requested", lang)}')
+        elif key == "tool_approved":
+            lines[-1] += f" → {text}"
         elif elapsed is not None:
-            lines[-1] = f"{tool}  ·  {text}  ({elapsed:.2f}s)"
+            lines[-1] += f" → {text}  ({elapsed:.2f}s)"
         if tool and current_conv and current_conv["id"] == conv_id:
             service.chat_op("tool_calls", {"lines": list(lines)})
         return text

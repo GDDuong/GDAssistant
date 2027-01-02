@@ -1288,6 +1288,8 @@ class ChatWindow(QWidget):
             label.setStyleSheet(f"color: {self._palette['foreground']}")
             item.setDefaultWidget(label)
             menu.addAction(item)
+        menu.addSeparator()
+        menu.addAction(get_text("tool_stop_note", self._lang)).setEnabled(False)
         menu.popup(self.tool_calls.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     def _open_transcript(self):
