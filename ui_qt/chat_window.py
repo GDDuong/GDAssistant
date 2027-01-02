@@ -1177,9 +1177,10 @@ class ChatWindow(QWidget):
         self.attach_button.setToolTip(get_text("attach_files_title", self._lang))
         self.attach_button.clicked.connect(lambda _checked=False: self._pick_attachments())
         self.input_box = QPlainTextEdit()
-        self.input_box.setTabChangesFocus(True)
-        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.sidebar._new_button.click, autoRepeat=False)
-        QShortcut(QKeySequence("Ctrl+L"), self, activated=self.input_box.setFocus, autoRepeat=False)
+        if chat_controls:
+            self.input_box.setTabChangesFocus(True)
+            QShortcut(QKeySequence("Ctrl+N"), self, activated=self.sidebar._new_button.click, autoRepeat=False)
+            QShortcut(QKeySequence("Ctrl+L"), self, activated=self.input_box.setFocus, autoRepeat=False)
         self.input_box.setObjectName("chatInput")
         self.input_box.setPlaceholderText(get_text("home_input_placeholder", self._lang))
         self.input_box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
