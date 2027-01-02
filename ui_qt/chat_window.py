@@ -1824,7 +1824,7 @@ class ChatWindow(QWidget):
             previous = self.sidebar._current
             if current != previous:
                 draft = self.input_box.toPlainText()
-                if draft:
+                if draft and not str(previous).startswith("temp-"):
                     self._drafts[previous] = draft
                 self.input_box.setPlainText(self._drafts.pop(current, ""))
                 self.input_box.moveCursor(QTextCursor.End)

@@ -222,6 +222,25 @@ class ChatWindowTests(unittest.TestCase):
         work = self.thread.call_args.kwargs
         work["target"](*work["args"])
 
+    def test_temporary_chat_is_memory_only(self):
+        self.event("menu", {"kind": "file", "rects": {}})
+        self.ui.on_menu_trigger.call_args.args[0](2)
+        key = self.window.sidebar._current
+        self.assertTrue(key.startswith("temp-"))
+        with patch.object(main, "load_memory") as memory:
+            self.submit("private question")
+            self.submit("follow up")
+            memory.assert_not_called()
+        self.assertIsNone(self.stream.call_args.kwargs["config"].tools)
+        self.assertIn("private question", str(self.stream.call_args.kwargs["contents"]))
+        self.window.input_box.setPlainText("private draft")
+        self.event("sidebar_new", None)
+        self.assertNotIn(key, self.window._drafts)
+        self.assertEqual(self.store.list_conversations("chat"), [])
+        self.submit("saved question")
+        self.assertNotIn("private question", str(self.stream.call_args.kwargs["contents"]))
+        self.assertEqual(len(self.store.list_conversations("chat")), 1)
+
     def test_retry_after_quota_error(self):
         from PySide6.QtWidgets import QPushButton
         error = RuntimeError("sensitive-detail")

@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Start a temporary chat from File without saving conversation history, using local tools or accessing persistent memory.
+
 - Show actionable API errors and offer Retry on failed replies.
 
 - Regenerate a reply in a separate chat with confirmation before repeating tool actions.

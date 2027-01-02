@@ -1070,7 +1070,7 @@ def send_message_with_tools(
     def stream_round() -> tuple[list[Any], bool]:
         parts: list[Any] = []
         # Read memory for each request, including continuations after memory tools.
-        memory_prompt = (
+        memory_prompt = "" if config.tools is None else (
             f"\n\nCurrent Local Persistent Memory (%APPDATA%/GD Assistant/memory.json):\n{json.dumps(load_memory(), indent=2)}\n"
             "Use 'remember_info' to save new details, 'forget_info' to remove details, and 'get_all_memory' to inspect memory."
         )
@@ -1134,6 +1134,8 @@ def send_message_with_tools(
                 history.append(types.Content(role="model", parts=safe_parts))
             return "".join(streamed_pieces)
 
+        if function_calls and config.tools is None:
+            raise ChatStreamInterrupted("Tools disabled in temporary chats")
         if not function_calls:
             log_debug("[GEMINI API] Received direct text response.")
             history.append(types.Content(role="model", parts=parts))
@@ -1254,7 +1256,7 @@ class AssistantSession:
             "what's the time": "get_current_time", "what is the current time": "get_current_time",
             "system stats": "get_system_stats", "show system stats": "get_system_stats",
         }.get(query)
-        if quick and not extra_parts and not self.skills and self.base_system_instruction == get_system_instruction(""):
+        if quick and self.config.tools and not extra_parts and not self.skills and self.base_system_instruction == get_system_instruction(""):
             if stop_event and stop_event.is_set():
                 return ""
             result = _run_chat_tool(quick, {}, stop_event, on_activity)
@@ -1544,6 +1546,7 @@ def launch_chat_ui(
     file_menu = [
         (get_text("menu_settings", lang), open_settings_dialog),
         (get_text("skills_title", lang), lambda: open_skills_dialog()),
+        (get_text("temporary", lang), lambda: apply_chat_conversation(temporary_chat())),
         None, exit_item,
     ]
     code_file_menu = [
@@ -1577,6 +1580,9 @@ def launch_chat_ui(
 
     def persist_chat_message(conv: dict[str, Any] | None, role: str, content: str) -> None:
         if conv is None:
+            return
+        if conv.get("temporary"):
+            conv["messages"].append({"role": role, "content": content})
             return
         store.append_message(conv["id"], role, content)
         push_sidebar_rows()
@@ -1627,18 +1633,33 @@ def launch_chat_ui(
             service.chat_op("tool_calls", {"lines": list(lines)})
         return text
 
+    def temporary_chat():
+        from uuid import uuid4
+        return {"id": "temp-" + uuid4().hex, "temporary": True, "type": "chat", "messages": [], "skills": []}
+
+    def leave_temporary():
+        if current_conv and current_conv.get("temporary"):
+            cancel_removed_turn(current_conv["id"])
+
     def apply_chat_conversation(conv: dict[str, Any]) -> None:
         nonlocal current_conv, session
         if (current_conv or {}).get("id") != conv["id"]:
             clear_attachments()
+        leave_temporary()
         current_conv = conv
-        remember_opened(conv["id"])
+        temporary = conv.get("temporary", False)
+        remember_opened("" if temporary else conv["id"])
         turn = visible_turn()
         session = turn.session if turn else AssistantSession(
             client, model, personality, seed_messages=conv.get("messages") or [],
             skills=[str(item) for item in conv.get("skills") or []],
         )
+        if temporary:
+            session.config.tools = None
+        service.chat_op("title", {"header": get_text("temporary" if temporary else "mode_chat", lang)})
         service.chat_op("clear", {"conversation": True})
+        if temporary:
+            add_message("GD", get_text("temporary_info", lang))
         refresh_context()
         for message in conv.get("messages") or []:
             content = str(message.get("content", ""))
@@ -1658,6 +1679,8 @@ def launch_chat_ui(
         remember_opened("")
         clear_attachments()
         selected = selected_skills()
+        leave_temporary()
+        service.chat_op("title", {"header": get_text("mode_chat", lang)})
         current_conv = None
         session = AssistantSession(client, model, personality, skills=selected)
         service.chat_op("clear")
@@ -1786,7 +1809,9 @@ def launch_chat_ui(
         service.chat_op("skills", skill_payload())
 
     def apply_skill_selection(active_ids: list[str]) -> None:
-        if current_conv:
+        if current_conv and current_conv.get("temporary"):
+            current_conv["skills"] = list(active_ids)
+        elif current_conv:
             latest = store.load_conversation(current_conv["id"])
             if latest is None:
                 return
@@ -1906,7 +1931,8 @@ def launch_chat_ui(
     def resend(source, prompt_index, edited):
         if not inputs_enabled or not current_conv or current_conv["id"] != source:
             return
-        original = store.load_conversation(source)
+        temporary = current_conv.get("temporary", False)
+        original = current_conv if temporary else store.load_conversation(source)
         if not original or original.get("type") != "chat":
             return
         messages = original.get("messages", [])
@@ -1923,10 +1949,11 @@ def launch_chat_ui(
         if pending_files:
             service.notice(get_text("edit", lang), get_text("clear_files_first", lang), "warning")
             return
-        branch = store.create_conversation("chat", title=text[:48])
+        branch = temporary_chat() if temporary else store.create_conversation("chat", title=text[:48])
         branch["messages"] = messages[:pos]
         branch["skills"] = selected_skills()
-        store.save_conversation(branch)
+        if not temporary:
+            store.save_conversation(branch)
         apply_chat_conversation(branch)
         submit_message(text)
 
@@ -2113,7 +2140,7 @@ def launch_chat_ui(
     def switch_to_chat() -> None:
         global _ui_mode
         _ui_mode = "chat"
-        remember_opened(current_conv["id"] if current_conv else "")
+        remember_opened(current_conv["id"] if current_conv and not current_conv.get("temporary") else "")
         service.code_op("hide")
         service.chat_op("show")
         service.chat_op("focus_input")
