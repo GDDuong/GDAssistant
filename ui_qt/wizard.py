@@ -257,6 +257,7 @@ class WizardDialog(QDialog):
         self._heading(layout, "wizard_step3_heading", "wizard_step3_sub")
         layout.addWidget(QLabel(get_text("personality_label", self._lang)))
         self._pers_edit = QPlainTextEdit()
+        self._pers_edit.setTabChangesFocus(True)
         self._pers_edit.setPlainText(str(self._payload.get("personality") or ""))
         layout.addWidget(self._pers_edit, 1)
         return page

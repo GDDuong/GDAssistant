@@ -1178,7 +1178,8 @@ class ChatWindow(QWidget):
         self.attach_button.clicked.connect(lambda _checked=False: self._pick_attachments())
         self.input_box = QPlainTextEdit()
         if chat_controls:
-            self.input_box.setTabChangesFocus(True)
+            self.input_box.setAccessibleName(get_text("home_input_placeholder", self._lang))
+            self.attach_button.setAccessibleName(self.attach_button.toolTip())
             QShortcut(QKeySequence("Ctrl+N"), self, activated=self.sidebar._new_button.click, autoRepeat=False)
             QShortcut(QKeySequence("Ctrl+L"), self, activated=self.input_box.setFocus, autoRepeat=False)
         self.input_box.setObjectName("chatInput")
@@ -1219,6 +1220,8 @@ class ChatWindow(QWidget):
         self.mic_button.setObjectName("micButton")
         self.mic_button.setFont(QFont("Segoe MDL2 Assets"))
         self.mic_button.setToolTip(get_text("btn_voice", self._lang))
+        if chat_controls:
+            self.mic_button.setAccessibleName(self.mic_button.toolTip())
         self.mic_button.clicked.connect(lambda _checked=False: self.event.emit("mic", None))
         self.attach_button.setAccessibleName(self.attach_button.toolTip())
         self.input_box.setAccessibleName(self.input_box.placeholderText())

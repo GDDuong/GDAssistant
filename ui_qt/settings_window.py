@@ -464,6 +464,7 @@ class SettingsWindow(QWidget):
         page, layout = self._page()
         self._section(layout, "personality_label")
         self._pers_edit = QPlainTextEdit()
+        self._pers_edit.setTabChangesFocus(True)
         self._pers_edit.setPlainText(str(self._values.get("personality", "")))
         layout.addWidget(self._pers_edit, 1)
         return page
