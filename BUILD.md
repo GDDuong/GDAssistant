@@ -8,7 +8,7 @@ Verified on this machine; record is point-in-time — re-check versions after an
 - **Python:** project developed/tested on **CPython 3.14.7** (`python --version`). `requirements.txt` lower bounds also allow 3.10+, but the codebase uses `tomllib` (3.11+) with a guarded fallback and 3.10-style typing; the maintained path is 3.14.
 - **Qt:** **PySide6 6.11.2** installed (`requirements.txt` pins `PySide6>=6.8.0`). Rule: PySide6 (LGPL), never PyQt6, never QtWebEngine.
 
-Dependencies (`requirements.txt`): `google-genai`, `pyautogui`, `pillow`, `psutil`, `numpy`, `pyttsx3`, `sounddevice`, `keyboard`, `faster-whisper`, `edge-tts`, `PySide6`.
+Dependencies (`requirements.txt`): `google-genai`, `pyautogui`, `pyperclip`, `requests`, `beautifulsoup4`, `ddgs`, `pillow`, `psutil`, `numpy`, `pyttsx3`, `sounddevice`, `keyboard`, `faster-whisper`, `edge-tts`, `PySide6`.
 
 **No lockfile exists** (no `requirements.lock` / `poetry.lock` / `Pipfile.lock`). Exact reproduction relies on the `>=` lower bounds plus whatever PyPI serves — not byte-pinned. State this limitation when reproducing environments.
 
@@ -27,7 +27,7 @@ The README still shows a `venv` quickstart (legacy guidance); that works for dev
 ## 3. Run (development)
 
 ```powershell
-python main.py              # desktop app (Tk process + Qt UI thread)
+python main.py              # desktop app (controller + Qt UI thread)
 python main.py --debug      # debug logging to launching console
 python main.py --code       # Code Mode CLI
 python main.py --code --gui # standalone Code Mode GUI
@@ -46,7 +46,7 @@ Requires a Gemini API key (env `GEMINI_API_KEY` or the wizard-written `api.json`
 The active spec:
 - `collect_all` for `faster_whisper`, `sounddevice`, `edge_tts`, `ctranslate2`, `onnxruntime`.
 - `hiddenimports = ['pyttsx3.drivers', 'pyttsx3.drivers.sapi5']`.
-- `excludes = ['lxml', 'hf_xet', 'PIL._avif']` — recently restored from the legacy `main` branch after a repo-wide grep confirmed none are imported by production code.
+- Excludes Tcl/Tk, pystray, lxml, hf_xet and PIL._avif.
 - One-file windowed build (`console=False`, `upx=True`), output `dist/GD_Assistant-v0.7.2-BETA.exe`.
 
 Build command (release flow):
@@ -57,13 +57,11 @@ python -B -m PyInstaller --clean --noconfirm GD_Assistant-v0.7.2-BETA.spec
 python -B test_packaging.py
 ```
 
-`build_exe.ps1` exists in the working tree (untracked) as a convenience wrapper — it is intentionally **not** staged/committed per project rules (never stage `.qoder/`, `SESSION_STATUS.txt`, `build_exe.ps1`).
+## 5. Qt packaging validation
 
-## 5. Tcl/Tk discovery and validation
+The desktop uses the Qt service for setup, the tray, Chat permissions and Settings. If Qt cannot start, terminal setup can prompt for a key and model interactively. The legacy source widgets remain available for historical tests. The theme and Markdown helpers in `ui_tk` do not import Tk.
 
-Desktop Chat now runs without a Tk root. The packaging checks still require Tcl/Tk for the legacy CLI setup fallback and imported dependencies. Keep those checks until these paths have an independently tested replacement. On Windows Python with Tcl/Tk 9.0, the spec extracts the installed DLLs' embedded library ZIPs into PyInstaller's ignored work directory and sets process-local library paths before Analysis. The standard hook collects the scripts and sets paths inside the unpacked one-file application. No system environment changes are required. A missing tkinter module or native extension stops the build.
-
-Select this spec explicitly. The local build_exe.ps1 helper sorts version numbers across release channels and can select a different spec. See TESTING.md for the candidate build, archive checks and live results. The executable downloads Whisper weights on first use. Keep binaries, credentials and build resources outside Git.
+Run `python -B run_desktop_checks.py` to test with Tk imports disabled. After building, run `python -B test_packaging.py` and, with GD Assistant closed, `python -B test_packaged_setup.py`. The second check opens and cancels the first-run wizard in a temporary profile. Neither check needs a Gemini key or model download.
 
 - `hf_xet` is an optional fast-transport backend for `huggingface_hub` (pulled via `faster-whisper`). The packaged first-run download succeeded with this backend excluded.
 

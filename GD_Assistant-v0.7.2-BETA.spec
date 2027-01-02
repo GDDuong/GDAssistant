@@ -1,22 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-import os
-from pathlib import Path
-import sys
-import zipfile
-import _tkinter
 from PyInstaller.utils.hooks import collect_all
-
-# Tcl 9 on Windows may carry its scripts inside the DLLs. Expose those exact
-# scripts before PyInstaller probes tkinter in an isolated interpreter.
-if sys.platform == 'win32' and _tkinter.TCL_VERSION == _tkinter.TK_VERSION == '9.0':
-    dlls = Path(_tkinter.__file__).parent
-    libraries = (dlls / 'tcl90.dll', dlls / 'tcl9tk90.dll')
-    if all(zipfile.is_zipfile(dll) for dll in libraries):
-        runtime = Path(workpath) / 'tcltk'
-        for dll, name in zip(libraries, ('tcl', 'tk')):
-            with zipfile.ZipFile(dll) as archive:
-                archive.extractall(runtime)
-            os.environ[name.upper() + '_LIBRARY'] = str(runtime / (name + '_library'))
 
 datas = [("LICENSE", ".")]
 binaries = []
@@ -42,13 +25,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['lxml', 'hf_xet', 'PIL._avif'],
+    excludes=['tkinter', '_tkinter', 'pystray', 'lxml', 'hf_xet', 'PIL._avif'],
     noarchive=False,
     optimize=0,
 )
-if 'tkinter' not in {entry[0] for entry in a.pure} or not any(
-        Path(entry[0]).stem == '_tkinter' for entry in a.binaries):
-    raise SystemExit('Required tkinter runtime missing. Check Tcl/Tk discovery before building.')
 pyz = PYZ(a.pure)
 
 exe = EXE(

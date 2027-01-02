@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Removed Tcl/Tk from the Windows package and added checks for the Qt tray, SVG icons, first-run wizard and license.
+
 - Declared the web search, HTML parsing, HTTP and clipboard dependencies used at startup so clean Windows installs include them.
 
 - Unified first-run, Settings and Chat permission dialog styles and added keyboard focus indicators.

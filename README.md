@@ -199,7 +199,7 @@ dist\GD_Assistant-v0.7.2-BETA.exe
 
 ## Development
 
-Qt (PySide6) is the default desktop on `main`. The Windows package still includes Tcl/Tk for compatibility. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
+Qt (PySide6) is the default desktop on `main`. The v0.8 preview uses Qt for setup, permissions, Settings and the system tray. Terminal setup has a console fallback if Qt is unavailable. See [Build](BUILD.md), [Testing](TESTING.md), [Known issues](KNOWN_ISSUES.md), [Roadmap](ROADMAP.md) and [Handover](HANDOVER.md).
 
 ## License
 
