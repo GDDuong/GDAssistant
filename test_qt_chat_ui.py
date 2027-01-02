@@ -128,6 +128,12 @@ class ChatUiTests(unittest.TestCase):
         w.help_button.click()
         tabs = w.help_window.tabs
         self.assertEqual(tabs.count(), 4)
+        self.assertIn("Shift+Enter", tabs.widget(0).toPlainText())
+        self.assertIn("circular arrows", tabs.widget(0).toPlainText())
+        vi = self.chat("vi")
+        vi.help_button.click()
+        self.assertIn("bút chì", vi.help_window.tabs.widget(0).toPlainText())
+        vi.help_window.close()
         self.assertIn("get_current_time", tabs.widget(2).toPlainText())
         self.assertIn("MIT License", tabs.widget(3).toPlainText())
         w.help_window.close()
