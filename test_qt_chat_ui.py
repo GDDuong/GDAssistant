@@ -82,6 +82,21 @@ class ChatUiTests(unittest.TestCase):
             self.assertEqual(w.home_heading.text(), heading)
             self.assertEqual(w.input_box.toPlainText(), "unfinished")
 
+    def test_sidebar_actions_follow_visible_selection(self):
+        w = self.chat()
+        side = w.sidebar
+        side.set_rows([dict(id="one", label="First"), dict(id="two", label="Second", search="second body")], "one")
+        side.search.setText("body")
+        self.assertEqual(side._current, "one")
+        side.actions_button.click()
+        self.assertTrue(side._ctx_menu.isVisible())
+        side._ctx_menu.close()
+        side.search.setText("absent")
+        self.assertFalse(side.actions_button.isEnabled())
+        side.search.clear()
+        self.assertEqual(side.list.currentRow(), 0)
+        self.assertTrue(w.input_box.tabChangesFocus())
+
     def test_sidebar_search_shortcut_and_tool_details(self):
         w = self.chat()
         if self.app.platformName() == "offscreen":

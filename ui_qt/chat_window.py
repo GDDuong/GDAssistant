@@ -395,6 +395,11 @@ def chat_stylesheet(palette: dict[str, str]) -> str:
     }}
     QPushButton#toolCalls:hover {{ background: {palette["button_active"]}; }}
     QLabel#statusLabel {{ color: {palette["muted"]}; font-size: 9pt; }}
+    QWidget#chatRoot QPushButton:focus, QWidget#chatRoot QCheckBox:focus,
+    QWidget#chatRoot QListWidget:focus, QWidget#chatRoot QComboBox:focus,
+    QWidget#chatRoot QTextBrowser:focus, QWidget#chatRoot QWidget#composer QPlainTextEdit#chatInput:focus {{
+        border: 2px solid {palette["accent"]};
+    }}
     """
 
 
@@ -662,7 +667,16 @@ class ChatSidebar(QWidget):
         layout.addWidget(self.search)
         self._section_label = QLabel(get_text("sidebar_chats", self._lang))
         self._section_label.setObjectName("sectionLabel")
-        layout.addWidget(self._section_label)
+        section = QHBoxLayout()
+        section.addWidget(self._section_label, 1)
+        self.actions_button = QPushButton("⋯")
+        self.actions_button.setFixedSize(32, 26)
+        self.actions_button.setAccessibleName(get_text("chat_actions", self._lang))
+        self.actions_button.setToolTip(self.actions_button.accessibleName() + " (Shift+F10)")
+        self.actions_button.clicked.connect(self._selected_menu)
+        self.actions_button.setEnabled(False)
+        section.addWidget(self.actions_button)
+        layout.addLayout(section)
 
         self.list = QListWidget()
         self.list.setObjectName("chatList")
@@ -670,6 +684,11 @@ class ChatSidebar(QWidget):
         # Long titles elide with "…" instead of hard-clipping at the edge.
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setTextElideMode(Qt.ElideRight)
+        self.list.setAccessibleName(get_text("sidebar_chats", self._lang))
+        self.list.currentRowChanged.connect(lambda _: self._update_actions())
+        shortcut = QShortcut(QKeySequence("Shift+F10"), self.list)
+        shortcut.setContext(Qt.WidgetShortcut)
+        shortcut.activated.connect(self._selected_menu)
         self.list.itemClicked.connect(self._row_clicked)
         self.list.itemActivated.connect(self._row_clicked)
         self.list.customContextMenuRequested.connect(self._show_context_menu)
@@ -723,6 +742,17 @@ class ChatSidebar(QWidget):
             self.list.setCurrentRow(target)
         key = "no_matches" if query and first < 0 else "sidebar_chats"
         self._section_label.setText(get_text(key, self._lang))
+        self._update_actions()
+
+    def _update_actions(self):
+        item = self.list.currentItem()
+        self.actions_button.setEnabled(bool(item and not item.isHidden()))
+
+    def _selected_menu(self):
+        item = self.list.currentItem()
+        if item and not item.isHidden():
+            self.list.scrollToItem(item)
+            self._show_context_menu(self.list.visualItemRect(item).center(), anchored=True)
 
     def _open_match(self):
         item = self.list.currentItem()
@@ -768,7 +798,7 @@ class ChatSidebar(QWidget):
                 return row
         return None
 
-    def _show_context_menu(self, position) -> None:
+    def _show_context_menu(self, position, anchored=False) -> None:
         item = self.list.itemAt(position)
         if item is None:
             return
@@ -806,7 +836,10 @@ class ChatSidebar(QWidget):
         )
         self._ctx_menu = menu
         menu.aboutToHide.connect(lambda m=menu: self._context_menu_closed(m))
-        menu.popup_at_cursor()
+        if anchored:
+            menu.popup(self.actions_button.mapToGlobal(self.actions_button.rect().bottomLeft()))
+        else:
+            menu.popup_at_cursor()
 
     def _context_menu_closed(self, menu: PopupMenu) -> None:
         if self._ctx_menu is not menu:
@@ -1144,6 +1177,9 @@ class ChatWindow(QWidget):
         self.attach_button.setToolTip(get_text("attach_files_title", self._lang))
         self.attach_button.clicked.connect(lambda _checked=False: self._pick_attachments())
         self.input_box = QPlainTextEdit()
+        self.input_box.setTabChangesFocus(True)
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=self.sidebar._new_button.click, autoRepeat=False)
+        QShortcut(QKeySequence("Ctrl+L"), self, activated=self.input_box.setFocus, autoRepeat=False)
         self.input_box.setObjectName("chatInput")
         self.input_box.setPlaceholderText(get_text("home_input_placeholder", self._lang))
         self.input_box.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)

@@ -6,6 +6,8 @@ All notable changes to GD Assistant are documented here.
 
 ### v0.8 preview
 
+- Added a conversation actions menu, keyboard focus indicators, Ctrl+N for a new chat and Ctrl+L for the composer.
+
 - Expanded English and Vietnamese Guides with seven sections covering shortcuts, search, message actions, context, safe retries and temporary chats.
 
 - Replaced Chat copy, copy code, edit and resend, and regenerate labels with vector icons and localized tooltips.
